@@ -1,4 +1,4 @@
-# STATUS — v1.2 (2026-12-20 15:40 Asia/Taipei)
+# STATUS — v1.2.1 (2026-12-20 16:55 Asia/Taipei)
 
 All seven batches transcribed, built (v0.2, black headings, Georgia 12 pt, OMML math) and uploaded to
 Drive folder 16TmhoI1n7iuaOLEDMFogI2ErrgbpQl60. v0.1 copies moved to Drive trash.
@@ -74,3 +74,8 @@ Next: user decides on B/C items → IMSL compatibility layer → rebuild inputs 
 - Flow direction opposite to thesis for both signs → sign inversion in the assembled fluid RHS near the B6 duplicate `+cfk*dtime` term — candidate altered line.
 - Table 8.1 (solid-fluid only +6 % CPU) implies the original scheme was benign → further changed lines in formf/temp likely.
 - Next: apply B6 (β on fk, remove duplicate cfk), check force signs vs (3.53), rerun at dt ≤ 5 ms with L_f=1.94e9.
+
+## PDF edition (2026-12-20)
+- LibreOffice drops OMML, so the PDF is typeset from the same Markdown/LaTeX source with XeLaTeX: `transcription/merge_pdf.py` → `Modeling_Welding_Thesis_Sheng_1991_rewritten_v1.2.pdf` (342 pages, Liberation Serif / Latin Modern Math; figures pinned to their original page; same supplement).
+- Drive 1ogtcRGggi1nxvwKE_xXrtfomAj85BDoZ; repo docs/.
+- batch1_src.py: removed its duplicate local helper definitions (now uses mkdocx only). Known: a few wide matrices ((3.5), (3.44)) overflow the text width in both editions, as noted in the B2 review.

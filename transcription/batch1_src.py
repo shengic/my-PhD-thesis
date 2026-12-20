@@ -1,23 +1,6 @@
 # Batch 1 source: scans 1-15 -> book pages i-xii, 1-14
 # v0.2  2026-12-19
 from mkdocx import *
-PB = '\n```{=openxml}\n<w:p><w:r><w:br w:type="page"/></w:r></w:p>\n```\n'
-def PAGE(label):
-    return ('\n```{=openxml}\n<w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:sz w:val="18"/><w:color w:val="808080"/></w:rPr>'
-            f'<w:t>[original page {label}]</w:t></w:r></w:p>\n```\n')
-def C(text):  # centered paragraph
-    return f'\n```{{=openxml}}\n<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>\n```\n'
-def CB(text):  # centered bold
-    return f'\n```{{=openxml}}\n<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p>\n```\n'
-def TOC(rows):
-    out=[]
-    for r in rows:
-        indent={0:0,1:360,2:720,3:1080}[r[0]]
-        bold='<w:b/>' if r[0]==0 else ''
-        out.append('```{=openxml}\n<w:p><w:pPr><w:spacing w:before="0" w:after="60"/><w:ind w:left="%d"/><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9000"/></w:tabs></w:pPr>'
-                   '<w:r><w:rPr>%s</w:rPr><w:t xml:space="preserve">%s</w:t></w:r><w:r><w:tab/><w:t>%s</w:t></w:r></w:p>\n```\n' % (indent,bold,r[1],r[2]))
-    return '\n'.join(out)
-
 parts=[]
 # ---------------- Title page (i) ----------------
 parts.append(PAGE('i (title page)'))

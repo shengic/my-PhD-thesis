@@ -1,7 +1,5 @@
 # Thesis transcription — Modeling Welding (I. C. Sheng, Rutgers 1991)
-
-> 專案說明（中文）：`PROJECT_DESCRIPTION.md` / `docs/PROJECT_DESCRIPTION.pdf`
-Version 1.2 — 2026-12-20 (supplement self-contained and round-trip tested; merged thesis v1.0 with 2026 supplement; weld.f reconstructed, Study 1 verified)
+Version 1.2.1 — 2026-12-20 (PDF edition via merge_pdf.py; supplement self-contained and round-trip tested; merged thesis v1.0 with 2026 supplement; weld.f reconstructed, Study 1 verified)
 
 Pipeline (workspace /home/claude/thesis):
 1. `thesis.pdf` (89 two-page spread photos, 340 ppi) → `pdftoppm -r 200` → `pages/h-NN.png`
@@ -19,3 +17,4 @@ Final merge only after the user has reviewed all batches.
 
 Merged document: `merge_v1.py` → `Modeling_Welding_Thesis_Sheng_1991_rewritten_v1.2.docx` (docs/ in the repo; also on Drive).
 Repository: https://github.com/shengic/my-phd-thesis
+PDF edition: `transcription/merge_pdf.py` (XeLaTeX) → `docs/…_v1.2.pdf`.
