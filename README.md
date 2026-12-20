@@ -1,4 +1,6 @@
 # Thesis transcription — Modeling Welding (I. C. Sheng, Rutgers 1991)
+
+> 專案說明（中文）：`PROJECT_DESCRIPTION.md` / `docs/PROJECT_DESCRIPTION.pdf`
 Version 1.2 — 2026-12-20 (supplement self-contained and round-trip tested; merged thesis v1.0 with 2026 supplement; weld.f reconstructed, Study 1 verified)
 
 Pipeline (workspace /home/claude/thesis):
