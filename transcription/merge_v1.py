@@ -88,4 +88,4 @@ for i in range(0, len(lines), chunk):
     supp.append('```\n' + '\n'.join(f'{i+j+1:5d}  {l}' for j, l in enumerate(lines[i:i+chunk])) + '\n```\n')
 parts += supp
 mkdocx.build = importlib.reload(mkdocx).build
-mkdocx.build(parts, 'Modeling_Welding_Thesis_Sheng_1991_rewritten_v1.0')
+mkdocx.build(parts, 'Modeling_Welding_Thesis_Sheng_1991_rewritten_v1.1')
