@@ -1,8 +1,8 @@
-# STATUS — v1.1 (2026-12-20 15:25 Asia/Taipei)
+# STATUS — v1.2 (2026-12-20 15:40 Asia/Taipei)
 
 All seven batches transcribed, built (v0.2, black headings, Georgia 12 pt, OMML math) and uploaded to
 Drive folder 16TmhoI1n7iuaOLEDMFogI2ErrgbpQl60. v0.1 copies moved to Drive trash.
-**Merged v1.0 built (user requested): Modeling_Welding_Thesis_Sheng_1991_rewritten_v1.1.docx (justified body text), Drive 1xg3suxRmvwSNCBq4qgXvxCCXWmmlQDUB, 332 Word pages = original i–xii, 1–247 in printed order + Supplement (2026): restoration table S.2, verification S.3, full revised weld.f (weld_h.f) S.4.** Built by merge_v1.py from the seven batch sources.
+**Merged v1.0 built (user requested): Modeling_Welding_Thesis_Sheng_1991_rewritten_v1.2.docx (justified body, left-aligned code; supplement S.4–S.6 self-contained: weld.f, imsl_compat.f, case1, make_inputs.py, build steps — round-trip verified: files extracted from the docx compile and run Study 1), Drive 1wkaorpkR2lOqxx9mYs2xDLbGUlJBDjWb, 332 Word pages = original i–xii, 1–247 in printed order + Supplement (2026): restoration table S.2, verification S.3, full revised weld.f (weld_h.f) S.4.** Built by merge_v1.py from the seven batch sources.
 
 | Batch | Scans | Book pages | File (v0.2) | Drive id | Contents |
 |---|---|---|---|---|---|

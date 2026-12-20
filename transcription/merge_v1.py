@@ -79,13 +79,45 @@ Input decks, mesh generator (15 × 15 nodes, 196 elements per Fig. 8.2), compari
 
 ## S.4  Revised source `weld.f` (2026)
 
-Changes are marked in the source with `c!RESTORED (…)`, `c!HYP-1` and `c!PORT` comments. Line numbers refer to this file, not to the 1991 listing.
+Changes are marked in the source with `c!RESTORED (…)`, `c!HYP-1` and `c!PORT` comments. The listing below carries no line numbers so that it can be copied directly into a file `weld.f`.
 """, PB]
 # code in pages of 60 lines to keep Word responsive
 lines = code.split('\n')
 chunk = 70
 for i in range(0, len(lines), chunk):
-    supp.append('```\n' + '\n'.join(f'{i+j+1:5d}  {l}' for j, l in enumerate(lines[i:i+chunk])) + '\n```\n')
+    supp.append('```\n' + '\n'.join(lines[i:i+chunk]) + '\n```\n')
+
+imsl = open('fortran/imsl_compat.f').read().rstrip('\n')
+mk = open('fortran/run_study1/make_inputs.py').read().rstrip('\n')
+case1 = open('fortran/run_study1/case1').read().rstrip('\n')
+supp.append(PB)
+supp.append(r"""
+## S.5  Compatibility layer `imsl_compat.f` (2026)
+
+Replacements for the IMSL routines `dl2lrg`, `dlslrg`, `dl2lsf`, `dlslsf` (LAPACK `dgesv`/`dsysv`), for `divprk` (adaptive Runge–Kutta–Fehlberg 4(5) honouring the `ido` protocol as used by `walker`), and for the system functions `cputime` and `imod`.
+""")
+supp.append('```\n' + imsl + '\n```\n')
+supp.append(PB)
+supp.append(r"""
+## S.6  Building and running Study 1
+
+Requirements: gfortran (≥ 9), LAPACK/BLAS (`liblapack-dev`), Python 3 with NumPy for the input generator.
+
+1. Save S.4 as `weld.f` and S.5 as `imsl_compat.f`.
+2. Compile: `gfortran -std=legacy -ffixed-line-length-none -O1 -fno-automatic -w weld.f imsl_compat.f -llapack -lblas -o weld`
+   (`-fno-automatic` is required: several routines rely on local variables retaining their values between calls, as was the default on the 1990 compiler.)
+3. Generate the Study 1 input deck with the script below (`python3 make_inputs.py`), which writes `weld.dat` (15 × 15 nodes, 196 four-node elements, boundary node lists, Tables 7.1/7.3/7.4/7.9) in the format read by the control-data section of §6.1.
+4. Control file `case1` (the program reads it from unit 7):
+""")
+supp.append('```\n' + case1 + '\n```\n')
+supp.append(r"""
+Line 1: time step, end time, output interval, θ-method parameter; lines 2–3: restart and CPU-limit switches; then the data file name, `id`, `tpath`, `eppath`, `epcase`, `cctpath`, `coupath`, `pcase`, `matpath`, `nrun` (see §6.1 for the meaning of each path indicator). For the Bodner–Partom run change `thermoelastic` to `thermoviscoplastic`; `matpath = constant` selects the Study 1 constants of eq. (8.5).
+
+5. Run: `./weld` in the directory holding `case1` and `weld.dat`. Output files are those of §6.4 (`theta.out`, `solid.out`, …). Run time for 0–60 s: about 2 s (thermoelastic) and 3 s (Bodner–Partom) on a 2026 desktop CPU.
+
+`make_inputs.py`:
+""")
+supp.append('```\n' + mk + '\n```\n')
 parts += supp
 mkdocx.build = importlib.reload(mkdocx).build
-mkdocx.build(parts, 'Modeling_Welding_Thesis_Sheng_1991_rewritten_v1.1')
+mkdocx.build(parts, 'Modeling_Welding_Thesis_Sheng_1991_rewritten_v1.2')
