@@ -1,0 +1,4344 @@
+    1 c This program weld.f is to solve the plane welding problem involving
+    2 c solid-fluid mixture using finite element method
+    3 c 12/21/89 by Albert Sheng rewritten from con_fem3.f
+    4 c 4/15/90 by Albert Sheng
+    5      implicit double precision (a-h,o-z)
+    6      parameter(nmax=225,nemax=196,nbmax=60)
+    7      character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+    8     .          nvid,pnvid,cname,epcase
+    9      character*50 title
+   10     character*20 cid,nstatus,switch1,switch2
+   11     dimension fac(2*nmax,2*nmax),ipvt(2*nmax),wk(2*nmax)
+   12     common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+   13    .          nvid,pnvid,cname,epcase
+   14     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+   15     common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+   16    .          dtheta(nmax),ptk3(nmax),tk3(nmax)
+   17     common/solid/su(2*nmax),du(2*nmax),psu(2*nmax)
+   18     common/fluid/fv(2*nmax),cfk(2*nmax),pfk(2*nmax)
+   19     common/matrix/sf1(2*nmax,2*nmax),sf3(2*nmax)
+   20     common/dump/begin,end
+   21     beta=0.6666666666
+   22     ierr=1.e-10
+   23     start=cputime(0.0)
+   24     open(7,file='case1')
+   25     read(7,10)title
+   26     read(7,*)begin,end,dtime,ptime
+   27     read(7,*)switch1,cputime
+   28     read(7,*)switch2,weldtime
+   29 c read in the input file name
+   30     read(7,10)cname
+   31     open(14,file=cname)
+   32 c read in the path indicators
+   33     read(7,10)id
+   34     read(7,10)tpath
+   35     read(7,10)eppath
+   36     read(7,10)cctpath
+   37     read(7,10)coupath
+   38     read(7,10)pcase
+   39     read(7,10)matpath
+   40  10 format(a50)
+   41 c the initialization procedure
+   42     call clearup
+   43 c read in the intermediate run indicator
+   44 c   nrun : initial run
+   45 c   nrun : intermediate run
+   46     read(7,10)nrun
+   47 c if in intermediate run stage, get all the previous data
+   48     if(nrun.eq.'intermediate run')call get
+   49     if(nrun.eq.'initial run')then
+   50 c read the data file
+   51     call sfinput
+   52     call tinput
+   53     end if
+   54 c open the standard output files
+   55     if(tpath.ne.'no theta')
+   56    .        open(8,file='theta.out')
+   57     if(cctpath.eq.'phase'.or.id.eq.'mixed')
+   58    .        open(9,file='fraction.out')
+   59     if((id.eq.'mixed'.or.id.eq.'all solid').and.tpath.ne.'theta only')
+   60    .        open(10,file='solid.out')
+   61     if((id.eq.'mixed'.or.id.eq.'all fluid').and.tpath.ne.'theta only')
+   62    .        open(11,file='fluid.out')
+   63     if(eppath.eq.'thermoviscoplastic')
+   64    .        open(12,file='inelastic.out')
+   65             open(13,file='error.out')
+   66     if(id.eq.'mixed')
+   67    .        open(14,file='grow.out')
+   68 c c begin the time increment
+   69     do 100 time=begin,end,dtime
+   70     print*,'time',time
+   71     write(13,*)'the current time is ',time
+   72     niterate=1
+   73     if(nvid.eq.'mixed')then
+   74     ptime=dtime
+   75     else
+   76     ptime=1.
+   77     end if
+   78     if(tpath.ne.'no theta')then
+   79 c calculating the temperature field
+   80     call temp
+   81 c output the temperature distribution
+   82     if(abs(imod(nint(time/dtime),nint(ptime/dtime))).le.ierr)then
+   83     call toutput
+   84     end if
+   85     end if
+   86     if(tpath.eq.'theta only')go to 130
+   87 c if all phase are fluid only, no need to determine solid
+   88     if(id.eq.'all fluid')go to 110
+   89 c ****************for solid phase******************
+   90     call forms
+   91 c solve the system equation for solid
+   92 c subroutine for symetric matrix
+   93     call dl2lsf(2*nnode,sf1,2*nmax,sf3,su,fac,ipvt,wk)
+   94 c solving the stress and other mechanical behaviors for solid
+   95     call sreform
+   96 c if all phase are solid only, no need to determine fluid
+   97     if(id.eq.'all solid'.or.nvid.eq.'all solid')go to 120
+   98 c form the system equation for fluid
+   99 c ****************for fluid phase******************
+  100  110  call formf(niterate)
+  101 c solve the system equation for fluid
+  102     call dl2lrg(2*nnode,sf1,2*nmax,sf3,1,fv,fac,ipvt,wk)
+  103 c solving the stress and other mechanical behaviors for fluid
+  104     call freform
+  105 c output the fluid parameter without ptime
+  106     if(id.eq.'all fluid'.or.id.eq.'mixed')call foutput
+  107 c output the solid parameter
+  108  120  if(abs(imod(nint(time/dtime),nint(ptime/dtime))).le.ierr)then
+  109     if(id.eq.'all solid'.or.id.eq.'mixed')call soutput
+  110     end if
+  111  130  stop=cputime(0.0)
+  112 c check the cputime see if it exceeds 8 hours
+  113     print*,'the cputime so far is',(stop-start)/3600.,'hours'
+  114     if(switch1.eq.'on'.and.(stop-start)/3600.ge.cputime)call dump
+  115     if(switch2.eq.'on'.and.time.ge.weldtime)call dump
+  116  100  continue
+  117     stop=cputime(0.0)
+  118     write(13,*)'the cputime is ',(stop-start)/3600.,'hours'
+  119     stop
+  120     end
+  121 
+  122 
+  123 
+  124     subroutine clearup
+  125     implicit double precision (a-h,o-z)
+  126     parameter(nmax=225,nemax=196,nbmax=60,nint=4*nemax)
+  127     character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+  128    .          nvid,pnvid,cname,epcase
+  129     common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+  130    .          nvid,pnvid,cname,epcase
+  131     common/fluid/fv(2*nmax),cfk(2*nmax),pfk(2*nmax)
+  132     common/s_stress/ssigmxx(nemax,4),ssigmyy(nemax,4),
+  133    .          ssigmxy(nemax,4),ssigmzz(nemax,4)
+  134     common/s_strain/dstrnxx(nemax,4),dstrnyy(nemax,4),
+  135    .          dstrnxy(nemax,4),dstrnzz(nemax,4),
+  136    .          dstrnexx(nemax,4),dstrneyy(nemax,4),
+  137    .          dstrnexy(nemax,4),dstrnezz(nemax,4),
+  138    .          dstrnpxx(nemax,4),dstrnpyy(nemax,4),
+  139    .          dstrnpxy(nemax,4),dstrnpzz(nemax,4),pwork(nemax,4)
+  140     common/tstrain/tstrnexx(nemax,4),tstrneyy(nemax,4),
+  141    .          tstrnexy(nemax,4),tstrnezz(nemax,4),
+  142    .          tstrnpxx(nemax,4),tstrnpyy(nemax,4),
+  143    .          tstrnpxy(nemax,4),tstrnpzz(nemax,4),
+  144    .          tstrnxx(nemax,4),tstrnyy(nemax,4),
+  145    .          tstrnxy(nemax,4),
+  146    .          p_zone(nemax,4)
+  147     common/back/omegaxx(nemax,4),omegayy(nemax,4),
+  148    .          omegaxy(nemax,4),omegazz(nemax,4)
+  149     common/f_stress/fsigmxx(nemax,4),fsigmyy(nemax,4),
+  150    .          fsigmxy(nemax,4),fsigmzz(nemax,4)
+  151     common/f_strain/fstrnxx(nemax,4),fstrnyy(nemax,4),
+  152    .          fstrnxy(nemax,4),fstrnzz(nemax,4)
+  153     common/volume/sfrac(nmax),ffrac(nmax),sdensity(nmax),fdensity(nmax)
+  154     common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+  155    .          dtheta(nmax),ptk3(nmax),tk3(nmax)
+  156     common/phase/strnph(nmax),pstrnph(nmax),dstrnph(nmax),dvf(nmax),
+  157    .          va(nmax),vb(nmax),vf(nmax),vp(nmax),vm(nmax),tmax(nmax)
+  158     common/t/ne,inode,stemp,ftemp
+  159     data stemp,ftemp/5000.,5000./
+  160     data tmax/nmax*0./
+  161     data dvf/nmax*0./
+  162     data fv,cfk,pfk/nmax*0.,nmax*0.,nmax*0.,nmax*0.,nmax*0.,nmax*0./
+  163     data sdensity,fdensity/nmax*7.85e03,nmax*7.015e03/
+  164     data ssigmzz,dstrnzz,dstrnpzz,fsigmzz,fstrnzz/
+  165    .   nint*0.,nint*0.,nint*0. ,nint*0.,nint*0./
+  166     data tstrnexx,tstrneyy,tstrnexy,tstrnezz,
+  167    .  tstrnpxx,tstrnpyy,tstrnpxy,tstrnpzz/
+  168    .   nint*0.,nint*0.,nint*0.,nint*0.,
+  169    .   nint*0.,nint*0.,nint*0.,nint*0./
+  170     data omegaxx,omegayy,omegaxy,omegazz/
+  171    .   nint*0.,nint*0.,nint*0.,nint*0./
+  172     data gtheta,ptheta,theta/nmax*300.,nmax*300.,nmax*300./
+  173 c check for inhomogeneous problem
+  174 c    data theta,gtheta,ptheta/nmax*0.,nmax*0.,nmax*0./
+  175 c check for analytical solution
+  176 c    data theta,gtheta,ptheta/nmax*0.,nmax*0.,nmax*1./
+  177     if(id.eq.'all solid'.or.id.eq.'mixed')then
+  178     nvid='all solid'
+  179     pnvid='all solid'
+  180     do 10 i=1,nmax
+  181     sfrac(i)=1.
+  182     ffrac(i)=0.
+  183     va(i)=0.
+  184     vf(i)=0.
+  185     vp(i)=1.
+  186     vb(i)=0.
+  187     vm(i)=0.
+  188  10  continue
+  189     end if
+  190     if(id.eq.'all fluid')then
+  191     do 20 i=1,nmax
+  192     sfrac(i)=0.
+  193     ffrac(i)=1.
+  194  20  continue
+  195     end if
+  196     return
+  197     end
+  198 
+  199 
+  200 
+  201     subroutine get
+  202     implicit double precision (a-h,o-z)
+  203     parameter(nmax=225,nemax=196,nbmax=60)
+  204     character*40 sbc(2*nmax)
+  205     character*40 fbc(2*nmax)
+  206     character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+  207    .          nvid,pnvid,cname,epcase
+  208     character*4 bcq(nbmax)
+  209     common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+  210    .          nvid,pnvid,cname,epcase
+  211     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+  212     common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+  213     common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+  214    .          dtheta(nmax),ptk3(nmax),tk3(nmax)
+  215     common/t_boundary/bcq,itbd(nbmax,2),valueq(nbmax,2),ielt(nbmax),
+  216    .          valuet(nbmax)
+  217     common/s_boundary/sbc,svalue(2*nmax)
+  218     common/f_boundary/fbc,fvalue(2*nmax)
+  219     common/phase/strnph(nmax),pstrnph(nmax),dstrnph(nmax),dvf(nmax),
+  220    .          va(nmax),vb(nmax),vf(nmax),vp(nmax),vm(nmax),tmax(nmax)
+  221     common/solid/su(2*nmax),du(2*nmax),psu(2*nmax)
+  222     common/fluid/fv(2*nmax),cfk(2*nmax),pfk(2*nmax)
+  223     common/s_stress/ssigmxx(nemax,4),ssigmyy(nemax,4),
+  224    .          ssigmxy(nemax,4),ssigmzz(nemax,4)
+  225     common/s_strain/dstrnxx(nemax,4),dstrnyy(nemax,4),
+  226    .          dstrnxy(nemax,4),dstrnzz(nemax,4),
+  227    .          dstrnexx(nemax,4),dstrneyy(nemax,4),
+  228    .          dstrnexy(nemax,4),dstrnezz(nemax,4),
+  229    .          dstrnpxx(nemax,4),dstrnpyy(nemax,4),
+  230    .          dstrnpxy(nemax,4),dstrnpzz(nemax,4),pwork(nemax,4)
+  231     common/tstrain/tstrnexx(nemax,4),tstrneyy(nemax,4),
+  232    .          tstrnexy(nemax,4),tstrnezz(nemax,4),
+  233    .          tstrnpxx(nemax,4),tstrnpyy(nemax,4),
+  234    .          tstrnpxy(nemax,4),tstrnpzz(nemax,4),
+  235    .          tstrnxx(nemax,4),tstrnyy(nemax,4),
+  236    .          tstrnxy(nemax,4),
+  237    .          p_zone(nemax,4)
+  238     common/f_stress/fsigmxx(nemax,4),fsigmyy(nemax,4),
+  239    .          fsigmxy(nemax,4),fsigmzz(nemax,4)
+  240     common/f_strain/fstrnxx(nemax,4),fstrnyy(nemax,4),
+  241    .          fstrnxy(nemax,4),fstrnzz(nemax,4)
+  242     common/back/omegaxx(nemax,4),omegayy(nemax,4),
+  243    .          omegaxy(nemax,4),omegazz(nemax,4)
+  244     common/dump/begin,end
+  245     open(21,file='fem2.dump',form='unformatted')
+  246     read(21)id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+  247    .          nvid,pnvid,cname,epcase
+  248     read(21)nnode,nelem,time,dtime,nbc,nbcq,nbct
+  249 c*********************************************
+  250     begin=time+dtime
+  251 c*********************************************
+  252     read(21)xcod,ycod,iel
+  253     read(21)theta,gtheta,ptheta,dtheta,ptk3
+  254     read(21)bcq,itbd,ielt,valuet
+  255     read(21)strnph,pstrnph,dstrnph,dvf,va,vb,vf,vp,vm,tmax
+  256     read(21)sbc,svalue,fbc,fvalue
+  257     read(21)du,psu
+  258     read(21)fv,cfk,pfk
+  259     read(21)ssigmxx,ssigmyy,ssigmxy,ssigmzz
+  260     read(21)dstrnxx,dstrnyy,dstrnxy,dstrnzz,
+  261    .      dstrnexx,dstrneyy,dstrnexy,dstrnezz,
+  262    .      dstrnpxx,dstrnpyy,dstrnpxy,dstrnpzz,pwork
+  263     read(21)tstrnexx,tstrneyy,tstrnexy,tstrnezz,
+  264    .      tstrnpxx,tstrnpyy,tstrnpxy,tstrnpzz,
+  265    .      tstrnxx,tstrnyy,tstrnxy
+  266     read(21)fsigmxx,fsigmyy,fsigmxy,fsigmzz
+  267     read(21)fstrnxx,fstrnyy,fstrnxy,fstrnzz
+  268     read(21)omegaxx,omegayy,omegaxy,omegazz
+  269     close (21)
+  270     return
+  271     end
+  272 
+  273 
+  274     subroutine sfinput
+  275     implicit double precision (a-h,o-z)
+  276     parameter(nmax=225,nemax=196,nbmax=60)
+  277     character*40 sbc(2*nmax)
+  278     character*40 fbc(2*nmax)
+  279     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+  280     common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+  281     common/s_boundary/sbc,svalue(2*nmax)
+  282     common/f_boundary/fbc,fvalue(2*nmax)
+  283 c read the total number of the node
+  284     read(14,*)nnode
+  285 c read the x and y coordinates for each node
+  286 c depth already changed
+  287     do 10 i=1,nnode
+  288     read(14,*)k,x,y
+  289     xcod(k)=x
+  290     ycod(k)=y
+  291  10  continue
+  292 c read the total number of element
+  293     read(14,*)nelem
+  294 c read the order of the elemenet
+  295     do 20 i=1,nelem
+  296     read(14,*)k,iel(k,1),iel(k,2),iel(k,3),iel(k,4)
+  297  20  continue
+  298 c read the total number of boundary node
+  299     read(14,*)nbc
+  300 c read the boundary conditions for every prescribed nodes
+  301 c bc=0 solid displacement or fluid velocities prescribed
+  302 c bc=1 solid forces fluid forces prescribed
+  303 c initially the boundary condition only given by solid phase
+  304 c value give boundary conditions
+  305     do 30 i=1,nbc
+  306     read(14,*)k,nsbcx,svalue(2*k-1),nsbcy,svalue(2*k ),
+  307    .          nfbcx,fvalue(2*k-1),nfbcy,fvalue(2*k )
+  308     if(nsbcx.eq.1)sbc(2*k-1)='x solid force prescribed'
+  309     if(nsbcx.eq.0)sbc(2*k-1)='x solid displ prescribed'
+  310     if(nsbcy.eq.1)sbc(2*k )='y solid force prescribed'
+  311     if(nsbcy.eq.0)sbc(2*k )='y solid displ prescribed'
+  312     if(nfbcx.eq.1)fbc(2*k-1)='x fluid force prescribed'
+  313     if(nfbcx.eq.0)fbc(2*k-1)='x fluid velocity prescribed'
+  314     if(nfbcy.eq.1)fbc(2*k )='y fluid force prescribed'
+  315     if(nfbcy.eq.0)fbc(2*k )='y fluid velocity prescribed'
+  316  30  continue
+  317     return
+  318     end
+  319 
+  320 
+  321     subroutine tinput
+  322     implicit double precision (a-h,o-z)
+  323     parameter(nmax=225,nemax=196,nbmax=60)
+  324     character*4 bcq(nbmax)
+  325     common/weld/qmax,rb,v,z0
+  326     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+  327     common/t_boundary/bcq,itbd(nbmax,2),valueq(nbmax,2),ielt(nbmax),
+  328    .          valuet(nbmax)
+  329 c read the coefficient of conductivity in m-kg unit
+  330     read(14,*)qmax,rb,v,z0
+  331 c read the total number of boundary element for heat flux
+  332 c including convection and radiation
+  333     read(14,*)nbcq
+  334 c read the boundary conditions for every prescribed nodes
+  335 c value give boundary conditions
+  336 c note that leave the boundary condition of temperature prescribed
+  337 c at the last
+  338 c because the changing of the row and column is taken after all
+  339 c matrics are calculated
+  340     do 30 i=1,nbcq
+  341     read(14,*)k,itbd(k,1),itbd(k,2),nbd,valueq(k,1),valueq(k,2)
+  342     if(nbd.eq.1)bcq(k)='heat'
+  343     if(nbd.eq.2)bcq(k)='radi'
+  344     if(nbd.eq.3)bcq(k)='weld'
+  345     if(nbd.eq.4)bcq(k)='butt'
+  346  30  continue
+  347 c read the total number of the boundary conditions for temperature
+  348 c prescribed
+  349     read(14,*)nbct
+  350 c read the boundary condition where temperature is prescribed only
+  351     do 40 i=1,nbct
+  352 c bc=0 temperature prescribed
+  353     read(14,*)k,ielt(i),valuet(i)
+  354  40  continue
+  355     return
+  356     end
+  357 
+  358 
+  359     subroutine temp
+  360     implicit double precision (a-h,o-z)
+  361     parameter(nmax=225,nemax=196,nbmax=60)
+  362     dimension fac(2*nmax,2*nmax),ipvt(2*nmax),wk(2*nmax)
+  363     character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+  364    .          nvid,pnvid,cname,epcase
+  365     character*20 cid,nstatus
+  366     common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+  367    .          nvid,pnvid,cname,epcase
+  368     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+  369     common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+  370    .          dtheta(nmax),ptk3(nmax),tk3(nmax)
+  371     common/matrix/sf1(2*nmax,2*nmax),sf3(2*nmax)
+  372     cid='check temperature'
+  373     niterate=1
+  374 c determine the heat flux on the welding surface
+  375     call moveheat
+  376 c format the matrix for solving the temperature
+  377  10  call formt
+  378 c temperarily store theta to gtheta
+  379     do 5 i=1,nnode
+  380     gtheta(i)=theta(i)
+  381  5   continue
+  382 c if tpath = 'theta only' no need to check subroutine
+  383     if(id.eq.'all fluid')then
+  384     call dl2lrg(nnode,sf1,2*nmax,sf3,1,theta,fac,ipvt,wk)
+  385     go to 20
+  386     end if
+  387 c calculating the volume fractions
+  388     if(id.eq.'mixed')call volume
+  389     if(nvid.eq.'all fluid')go to 20
+  390 c calculating volume fraction of phase transformation
+  391     if(cctpath.eq.'phase')call cctdiag
+  392  20  call dl2lrg(nnode,sf1,2*nmax,sf3,1,gtheta,fac,ipvt,wk)
+  393     call check(cid,nstatus,niterate)
+  394     if(nstatus.eq.'diverge')go to 10
+  395 c if converge reform the temperature parameters
+  396     call treform
+  397     return
+  398     end
+  399 
+  400 
+  401 
+  402     subroutine moveheat
+  403     implicit double precision (a-h,o-z)
+  404     parameter(nmax=225,nemax=196,nbmax=60)
+  405     character*4 bcq(nbmax)
+  406     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+  407     common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+  408     common/t_boundary/bcq,itbd(nbmax,2),valueq(nbmax,2),ielt(nbmax),
+  409    .          valuet(nbmax)
+  410     common/weld/qmax,rb,v,z0
+  411     do 10 i=1,nbcq
+  412 c on the welding surface, determine the heat flux
+  413     if(bcq(i).eq.'weld')then
+  414     valueq(i,1)=qlaser(xcod(itbd(i,1)),ycod(itbd(i,1)),time)
+  415     valueq(i,2)=qlaser(xcod(itbd(i,2)),ycod(itbd(i,2)),time)
+  416     end if
+  417  10  continue
+  418     return
+  419     end
+  420 
+  421 
+  422     function qlaser(x,y,time)
+  423     implicit double precision (a-h,o-z)
+  424     common/weld/qmax,rb,v,z0
+  425 c assume the center of the heat source is moving on (x0,y0,z0)
+  426     x0=0.
+  427     y0=0.
+  428     weldtime=time
+  429     z=z0-v*weldtime
+  430     rr=(x-x0)*(x-x0)+(y-y0)*(y-y0)+(z*z)
+  431     qlaser=qmax/(2.*3.14159*rb*rb)*exp(-rr/(2.*rb*rb))
+  432     return
+  433     end
+  434 
+  435 
+  436 
+  437     subroutine formt
+  438     implicit double precision (a-h,o-z)
+  439     parameter(nmax=225,nemax=196,nbmax=60)
+  440     dimension sf2(nmax,nmax)
+  441     character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+  442    .          nvid,pnvid,cname,epcase
+  443     character*4 bcq(nbmax)
+  444     common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+  445    .          nvid,pnvid,cname,epcase
+  446     common/weld/qmax,rb,v,z0
+  447     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+  448     common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+  449     common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+  450    .          dtheta(nmax),ptk3(nmax),tk3(nmax)
+  451     common/t_boundary/bcq,itbd(nbmax,2),valueq(nbmax,2),ielt(nbmax),
+  452    .          valuet(nbmax)
+  453     common/solid/su(2*nmax),du(2*nmax),psu(2*nmax)
+  454     common/fluid/fv(2*nmax),cfk(2*nmax),pfk(2*nmax)
+  455     common/matrix/sf1(2*nmax,2*nmax),sf3(2*nmax)
+  456     common/volume/sfrac(nmax),ffrac(nmax),sdensity(nmax),fdensity(nmax)
+  457     common/phase/strnph(nmax),pstrnph(nmax),dstrnph(nmax),dvf(nmax),
+  458    .          va(nmax),vb(nmax),vf(nmax),vp(nmax),vm(nmax),tmax(nmax)
+  459     common/s_stress/ssigmxx(nemax,4),ssigmyy(nemax,4),
+  460    .          ssigmxy(nemax,4),ssigmzz(nemax,4)
+  461     common/s_strain/dstrnxx(nemax,4),dstrnyy(nemax,4),
+  462    .          dstrnxy(nemax,4),dstrnzz(nemax,4),
+  463    .          dstrnexx(nemax,4),dstrneyy(nemax,4),
+  464    .          dstrnexy(nemax,4),dstrnezz(nemax,4),
+  465    .          dstrnpxx(nemax,4),dstrnpyy(nemax,4),
+  466    .          dstrnpxy(nemax,4),dstrnpzz(nemax,4),pwork(nemax,4)
+  467     common/f_stress/fsigmxx(nemax,4),fsigmyy(nemax,4),
+  468    .          fsigmxy(nemax,4),fsigmzz(nemax,4)
+  469     common/f_strain/fstrnxx(nemax,4),fstrnyy(nemax,4),
+  470    .          fstrnxy(nemax,4),fstrnzz(nemax,4)
+  471     common/t_link/vpwork(4),flwork(4),sdists(4),svx(4),svy(4),
+  472    .          fvx(4),fvy(4),sk1(4,4),sk2(4,4),source(4),sk3(4,4)
+  473     common/rada/rad(2,2),rad0(2)
+  474     common/hot/heat(2)
+  475 c initialize the matrics
+  476     do 10 j=1,nnode
+  477     do 20 i=1,nnode
+  478     sf1(i,j)=0.
+  479     sf2(i,j)=0.
+  480  20  continue
+  481     sf3(j)=0.
+  482     tk3(j)=0.
+  483  10  continue
+  484     do 50 ne=1,nelem
+  485     ip1=iel(ne,1)
+  486     ip2=iel(ne,2)
+  487     ip3=iel(ne,3)
+  488     ip4=iel(ne,4)
+  489 c determine the solid velocity
+  490     svx(1)=du(2*ip1-1)/dtime
+  491     svy(1)=du(2*ip1  )/dtime
+  492     svx(2)=du(2*ip2-1)/dtime
+  493     svy(2)=du(2*ip2  )/dtime
+  494     svx(3)=du(2*ip3-1)/dtime
+  495     svy(3)=du(2*ip3  )/dtime
+  496     svx(4)=du(2*ip4-1)/dtime
+  497     svy(4)=du(2*ip4  )/dtime
+  498 c determine the total velocity
+  499     fvx(1)=fv(2*ip1-1)
+  500     fvy(1)=fv(2*ip1  )
+  501     fvx(2)=fv(2*ip2-1)
+  502     fvy(2)=fv(2*ip2  )
+  503     fvx(3)=fv(2*ip3-1)
+  504     fvy(3)=fv(2*ip3  )
+  505     fvx(4)=fv(2*ip4-1)
+  506     fvy(4)=fv(2*ip4  )
+  507     if (coupath.eq.'no coupling')go to 55
+  508 c determine the coupling terms
+  509 c plastic work terms for solid in the integrating points
+  510     vpwork(1)=(ssigmxx(ne,1)*dstrnpxx(ne,1)/dtime+
+  511    .          ssigmyy(ne,1)*dstrnpyy(ne,1)/dtime+
+  512    .       2.*ssigmxy(ne,1)*dstrnpxy(ne,1)/dtime+
+  513    .          ssigmzz(ne,1)*dstrnpzz(ne,1)/dtime)*1.e06
+  514     vpwork(2)=(ssigmxx(ne,2)*dstrnpxx(ne,2)/dtime+
+  515    .          ssigmyy(ne,2)*dstrnpyy(ne,2)/dtime+
+  516    .       2.*ssigmxy(ne,2)*dstrnpxy(ne,2)/dtime+
+  517    .          ssigmzz(ne,2)*dstrnpzz(ne,2)/dtime)*1.e06
+  518     vpwork(3)=(ssigmxx(ne,3)*dstrnpxx(ne,3)/dtime+
+  519    .          ssigmyy(ne,3)*dstrnpyy(ne,3)/dtime+
+  520    .       2.*ssigmxy(ne,3)*dstrnpxy(ne,3)/dtime+
+  521    .          ssigmzz(ne,3)*dstrnpzz(ne,3)/dtime)*1.e06
+  522     vpwork(4)=(ssigmxx(ne,4)*dstrnpxx(ne,4)/dtime+
+  523    .          ssigmyy(ne,4)*dstrnpyy(ne,4)/dtime+
+  524    .       2.*ssigmxy(ne,4)*dstrnpxy(ne,4)/dtime+
+  525    .          ssigmzz(ne,4)*dstrnpzz(ne,4)/dtime)*1.e06
+  526 c dialation strain rate for solid in the integrating points
+  527 c change to dilation stress rate
+  528     sdists(1)=(dstrnexx(ne,1)+dstrneyy(ne,1)+dstrnezz(ne,1))/dtime*1.e06
+  529     sdists(2)=(dstrnexx(ne,2)+dstrneyy(ne,2)+dstrnezz(ne,2))/dtime*1.e06
+  530     sdists(3)=(dstrnexx(ne,3)+dstrneyy(ne,3)+dstrnezz(ne,3))/dtime*1.e06
+  531     sdists(4)=(dstrnexx(ne,4)+dstrneyy(ne,4)+dstrnezz(ne,4))/dtime*1.e06
+  532 c work done by fluid in the integrating points
+  533     flwork(1)=fsigmxx(ne,1)*fstrnxx(ne,1)+
+  534    .          fsigmyy(ne,1)*fstrnyy(ne,1)+
+  535    .       2.*fsigmxy(ne,1)*fstrnxy(ne,1)
+  536     flwork(2)=fsigmxx(ne,2)*fstrnxx(ne,2)+
+  537    .          fsigmyy(ne,2)*fstrnyy(ne,2)+
+  538    .       2.*fsigmxy(ne,2)*fstrnxy(ne,2)
+  539     flwork(3)=fsigmxx(ne,3)*fstrnxx(ne,3)+
+  540    .          fsigmyy(ne,3)*fstrnyy(ne,3)+
+  541    .       2.*fsigmxy(ne,3)*fstrnxy(ne,3)
+  542     flwork(4)=fsigmxx(ne,4)*fstrnxx(ne,4)+
+  543    .          fsigmyy(ne,4)*fstrnyy(ne,4)+
+  544    .       2.*fsigmxy(ne,4)*fstrnxy(ne,4)
+  545  55  call tshape(xcod(ip1),ycod(ip1),xcod(ip2),ycod(ip2),
+  546    .       xcod(ip3),ycod(ip3),xcod(ip4),ycod(ip4),
+  547    .       sdensity(ip1),fdensity(ip1),sdensity(ip2),
+  548    .       fdensity(ip2),sdensity(ip3),fdensity(ip3),
+  549    .       sdensity(ip4),fdensity(ip4),
+  550    .       theta(ip1),theta(ip2),theta(ip3),theta(ip4),
+  551    .       sfrac(ip1),sfrac(ip2),sfrac(ip3),sfrac(ip4),
+  552    .       ffrac(ip1),ffrac(ip2),ffrac(ip3),ffrac(ip4),
+  553    .       dvf(ip1)/dtime,dvf(ip2)/dtime,dvf(ip3)/dtime,dvf(ip4)/dtime)
+  554     do 70 i=1,4
+  555     tk3(iel(ne,i))=tk3(iel(ne,i))+source(i)
+  556     do 80 j=1,4
+  557     sf1(iel(ne,i),iel(ne,j))=sf1(iel(ne,i),iel(ne,j))+sk1(i,j)
+  558     sf2(iel(ne,i),iel(ne,j))=sf2(iel(ne,i),iel(ne,j))+sk2(i,j)+sk3(i,j)
+  559  80  continue
+  560  70  continue
+  561  50  continue
+  562 c calculate and add the boundary condition
+  563     do 100 i=1,nbcq
+  564     heat(1)=0.
+  565     heat(1)=0.
+  566     rad(1,1)=0.
+  567     rad(1,2)=0.
+  568     rad(2,1)=0.
+  569     rad(2,2)=0.
+  570     rad0(1)=0.
+  571     rad0(2)=0.
+  572 c calculate the heat input boundary conditions
+  573     if(bcq(i).eq.'heat'.or.bcq(i).eq.'weld')then
+  574     call heatbd(xcod(itbd(i,1)),ycod(itbd(i,1)),
+  575    .          xcod(itbd(i,2)),ycod(itbd(i,2)),
+  576    .          valueq(i,1),valueq(i,2))
+  577     tk3(itbd(i,1))=tk3(itbd(i,1))+heat(1)
+  578     tk3(itbd(i,2))=tk3(itbd(i,2))+heat(2)
+  579     end if
+  580 c setting the heat conduction for hc* on the buttom
+  581     if(bcq(i).eq.'butt')then
+  582     call radb(xcod(itbd(i,1)),ycod(itbd(i,1)),
+  583    .       xcod(itbd(i,2)),ycod(itbd(i,2)),
+  584    .       theta(itbd(i,1)),theta(itbd(i,2)),
+  585    .       sfrac(itbd(i,1)),sfrac(itbd(i,2)),
+  586    .       ffrac(itbd(i,1)),ffrac(itbd(i,2)))
+  587     else
+  588 c heat conduction for air. Any boundary except butt will subject
+  589 c air cooling
+  590 c set up a switch for air cooling only after heat source passed
+  591     if(abs(xcod(itbd(i,1))).gt.1.e-10.and.
+  592    . abs(xcod(itbd(i,2))).gt.1.e-10)then
+  593     call radi(xcod(itbd(i,1)),ycod(itbd(i,1)),
+  594    .       xcod(itbd(i,2)),ycod(itbd(i,2)),
+  595    .       theta(itbd(i,1)),theta(itbd(i,2)),
+  596    .       sfrac(itbd(i,1)),sfrac(itbd(i,2)),
+  597    .       ffrac(itbd(i,1)),ffrac(itbd(i,2)))
+  598     end if
+  599     end if
+  600     sf2(itbd(i,1),itbd(i,1))=sf2(itbd(i,1),itbd(i,1))+rad(1,1)
+  601     sf2(itbd(i,1),itbd(i,2))=sf2(itbd(i,1),itbd(i,2))+rad(1,2)
+  602     sf2(itbd(i,2),itbd(i,1))=sf2(itbd(i,2),itbd(i,1))+rad(2,1)
+  603     sf2(itbd(i,2),itbd(i,2))=sf2(itbd(i,2),itbd(i,2))+rad(2,2)
+  604     tk3(itbd(i,1))=tk3(itbd(i,1))+rad0(1)
+  605     tk3(itbd(i,2))=tk3(itbd(i,2))+rad0(2)
+  606  100  continue
+  607     do 130 i=1,nnode
+  608     do 131 j=1,nnode
+  609     sf3(i)=sf3(i)+(sf1(i,j)-(1.-beta)*dtime*sf2(i,j))*ptheta(j)
+  610     sf1(i,j)=sf1(i,j)+beta*dtime*sf2(i,j)
+  611  131  continue
+  612     sf3(i)=sf3(i)+
+  613    .(beta*tk3(i)+(1.-beta)*ptk3(i))*dtime
+  614  130  continue
+  615 c change the global matrix by putting the temperature boundary conditions
+  616     do 110 i=1,nbct
+  617     do 120 j=1,nnode
+  618     if(ielt(i).eq.j)then
+  619 c using general fem stradge
+  620     sf1(j,j)=1.
+  621     sf3(ielt(i))=valuet(i)
+  622     else
+  623     sf3(j)=sf3(j)-sf1(j,ielt(i))*valuet(i)
+  624     sf1(j,ielt(i))=0.
+  625     sf1(ielt(i),j)=0.
+  626     end if
+  627  120  continue
+  628  110  continue
+  629     return
+  630     end
+  631 
+  632 
+  633     subroutine tshape(x1,y1,x2,y2,x3,y3,x4,y4,
+  634    .          sd1,fd1,sd2,fd2,sd3,fd3,sd4,fd4,
+  635    .          th1,th2,th3,th4,
+  636    .          sf1,sf2,sf3,sf4,ff1,ff2,ff3,ff4,
+  637    .          dvf1,dvf2,dvf3,dvf4)
+  638     implicit double precision (a-h,o-z)
+  639     common/t_link/vpwork(4),flwork(4),sdists(4),svx(4),svy(4),
+  640    .          fvx(4),fvy(4),sk1(4,4),sk2(4,4),source(4),sk3(4,4)
+  641     common/tconst/scond,fcond,scv,fcv,convection
+  642     dimension x(4),y(4),xi(2),eta(2),vjn(2,2),derin(2,4),shapn(4),
+  643    .       b(2,4),tmat1(4,2)
+  644     common/sconst/emode(3,3),rmu,rlambda,e,poisson,bulk,expcof
+  645     character*15 pcase
+  646     data xi   / -0.57735026,0.57735026/
+  647     data eta  / -0.57735026,0.57735026/
+  648     x(1)=x1
+  649     y(1)=y1
+  650     x(2)=x2
+  651     y(2)=y2
+  652     x(3)=x3
+  653     y(3)=y3
+  654     x(4)=x4
+  655     y(4)=y4
+  656 c initialize
+  657     do 10 j=1,4
+  658     do 20 i=1,4
+  659     sk1(i,j)=0.
+  660     sk2(i,j)=0.
+  661     sk3(i,j)=0.
+  662  20  continue
+  663     svx(j)=0.
+  664     svy(j)=0.
+  665     source(j)=0.
+  666  10  continue
+  667     do 30 ixi=1,2
+  668     do 40 ieta=1,2
+  669 c define the order of the internal point
+  670     if(ixi.eq.1.and.ieta.eq.1)kk=1
+  671     if(ixi.eq.2.and.ieta.eq.1)kk=2
+  672     if(ixi.eq.2.and.ieta.eq.2)kk=3
+  673     if(ixi.eq.1.and.ieta.eq.2)kk=4
+  674 c define the shape function in an usual way
+  675     shapn(1)=(1.-xi(ixi))*(1.-eta(ieta))/4.
+  676     shapn(2)=(1.+xi(ixi))*(1.-eta(ieta))/4.
+  677     shapn(3)=(1.+xi(ixi))*(1.+eta(ieta))/4.
+  678     shapn(4)=(1.-xi(ixi))*(1.+eta(ieta))/4.
+  679 c interpolating the coordinate
+  680     xx=shapn(1)*x(1)+shapn(2)*x(2)+shapn(3)*x(3)+shapn(4)*x(4)
+  681     yy=shapn(1)*y(1)+shapn(2)*y(2)+shapn(3)*y(3)+shapn(4)*y(4)
+  682 c interpolating the volume fraciton of the solid phase
+  683     svolume=sf1*shapn(1)+sf2*shapn(2)+
+  684    .       sf3*shapn(3)+sf4*shapn(4)
+  685 c interpolating the volume fraciton of the liquid phase
+  686     fvolume=ff1*shapn(1)+ff2*shapn(2)+
+  687    .       ff3*shapn(3)+ff4*shapn(4)
+  688 c interpolating the solid density
+  689     sdensity=sd1*shapn(1)+sd2*shapn(2)+
+  690    .       sd3*shapn(3)+sd4*shapn(4)
+  691 c interpolating the liquid density
+  692     fdensity=fd1*shapn(1)+fd2*shapn(2)+
+  693    .       fd3*shapn(3)+fd4*shapn(4)
+  694 c interpolating the total density
+  695     density=
+  696    . (sf1*sd1+ff1*fd1)*shapn(1)+(sf2*sd2+ff2*fd2)*shapn(2)+
+  697    . (sf3*sd3+ff3*fd3)*shapn(3)+(sf4*sd4+ff4*fd4)*shapn(4)
+  698 c interpolating the temperature according to the nodal temperature
+  699     thetaint=th1*shapn(1)+th2*shapn(2)+
+  700    .       th3*shapn(3)+th4*shapn(4)
+  701     call thermo(thetaint)
+  702     expcof=1.17e-05
+  703     call smodulus(thetaint,0.,0.)
+  704 c determine the conductivity
+  705     conduct=svolume*scond+fvolume*fcond
+  706 c determine the rho c
+  707     rouc=
+  708    . (sf1*sd1*scv+ff1*fd1*fcv)*shapn(1)+
+  709    . (sf2*sd2*scv+ff2*fd2*fcv)*shapn(2)+
+  710    . (sf3*sd3*scv+ff3*fd3*fcv)*shapn(3)+
+  711    . (sf4*sd4*scv+ff4*fd4*fcv)*shapn(4)
+  712 c interpolating the fluid velocity - solid velocity
+  713     dsfvx=(fvx(1)-svx(1)*sf1)*shapn(1)+(fvx(2)-svx(2)*sf2)*shapn(2)+
+  714    .     (fvx(3)-svx(3)*sf3)*shapn(3)+(fvx(4)-svx(4)*sf4)*shapn(4)
+  715     dsfvy=(fvy(1)-svy(1)*sf1)*shapn(1)+(fvy(2)-svy(2)*sf2)*shapn(2)+
+  716    .     (fvy(3)-svy(3)*sf3)*shapn(3)+(fvy(4)-svy(4)*sf4)*shapn(4)
+  717 c the derivatives using usual shape functions
+  718     derin(1,1)=-(1.-eta(ieta))/4.
+  719     derin(1,2)= (1.-eta(ieta))/4.
+  720     derin(1,3)= (1.+eta(ieta))/4.
+  721     derin(1,4)=-(1.+eta(ieta))/4.
+  722 
+  723     derin(2,1)=-(1.-xi(ixi))/4.
+  724     derin(2,2)=-(1.+xi(ixi))/4.
+  725     derin(2,3)= (1.+xi(ixi))/4.
+  726     derin(2,4)= (1.-xi(ixi))/4.
+  727 c initilize the jacobian matrix
+  728     do 50 i=1,2
+  729     do 60 j=1,2
+  730     vjn(i,j)=0.
+  731  60  continue
+  732  50  continue
+  733 c define jacobian components
+  734     do 100 nn=1,4
+  735 c jacobian of usual shape functions
+  736     vjn(1,1)=vjn(1,1)+derin(1,nn)*x(nn)
+  737     vjn(1,2)=vjn(1,2)+derin(1,nn)*y(nn)
+  738     vjn(2,1)=vjn(2,1)+derin(2,nn)*x(nn)
+  739     vjn(2,2)=vjn(2,2)+derin(2,nn)*y(nn)
+  740  100  continue
+  741 c calculate the jacobian
+  742     vjacon=vjn(1,1)*vjn(2,2)-vjn(1,2)*vjn(2,1)
+  743     dn1x= (derin(1,1)*vjn(2,2)-derin(2,1)*vjn(1,2))/vjacon
+  744     dn2x= (derin(1,2)*vjn(2,2)-derin(2,2)*vjn(1,2))/vjacon
+  745     dn3x= (derin(1,3)*vjn(2,2)-derin(2,3)*vjn(1,2))/vjacon
+  746     dn4x= (derin(1,4)*vjn(2,2)-derin(2,4)*vjn(1,2))/vjacon
+  747     dn1y=(-derin(1,1)*vjn(2,1)+derin(2,1)*vjn(1,1))/vjacon
+  748     dn2y=(-derin(1,2)*vjn(2,1)+derin(2,2)*vjn(1,1))/vjacon
+  749     dn3y=(-derin(1,3)*vjn(2,1)+derin(2,3)*vjn(1,1))/vjacon
+  750     dn4y=(-derin(1,4)*vjn(2,1)+derin(2,4)*vjn(1,1))/vjacon
+  751     b(1,1)=dn1x
+  752     b(1,2)=dn2x
+  753     b(1,3)=dn3x
+  754     b(1,4)=dn4x
+  755 
+  756     b(2,1)=dn1y
+  757     b(2,2)=dn2y
+  758     b(2,3)=dn3y
+  759     b(2,4)=dn4y
+  760 c determine the matrix assicoated with convection term
+  761     tmat1(1,1)=shapn(1)*dsfvx*fdensity*fcv*fvolume
+  762     tmat1(1,2)=shapn(1)*dsfvy*fdensity*fcv*fvolume
+  763     tmat1(2,1)=shapn(2)*dsfvx*fdensity*fcv*fvolume
+  764     tmat1(2,2)=shapn(2)*dsfvy*fdensity*fcv*fvolume
+  765     tmat1(3,1)=shapn(3)*dsfvx*fdensity*fcv*fvolume
+  766     tmat1(3,2)=shapn(3)*dsfvy*fdensity*fcv*fvolume
+  767     tmat1(4,1)=shapn(4)*dsfvx*fdensity*fcv*fvolume
+  768     tmat1(4,2)=shapn(4)*dsfvy*fdensity*fcv*fvolume
+  769 c determine the total work terms
+  770     qlatent=(shapn(1)*dvf1+shapn(2)*dvf2+shapn(3)*dvf3+shapn(4)*dvf4)*
+  771    .       6.6108e09*vjacon
+  772     work=(svolume*(vpwork(kk)-3.*bulk*sdists(kk)*expcof*thetaint)+
+  773    .    fvolume*flwork(kk))*vjacon
+  774     twork=work+qlatent
+  775     source(1)=source(1)+shapn(1)*twork
+  776     source(2)=source(2)+shapn(2)*twork
+  777     source(3)=source(3)+shapn(3)*twork
+  778     source(4)=source(4)+shapn(4)*twork
+  779     do 200 i=1,4
+  780     do 210 j=1,4
+  781 c calculate the matrix associated with time derivative term
+  782     sk1(i,j)=sk1(i,j)+rouc*shapn(i)*shapn(j)*vjacon
+  783     do 220 k=1,2
+  784     sk2(i,j)=sk2(i,j)+conduct*b(k,i)*b(k,j)*vjacon
+  785     sk3(i,j)=sk3(i,j)+   tmat1(i,k)*b(k,j)*vjacon
+  786  220  continue
+  787  210  continue
+  788  200  continue
+  789  40  continue
+  790  30  continue
+  791     return
+  792     end
+  793 
+  794 
+  795     subroutine heatbd(x1,y1,x2,y2,value1,value2)
+  796     implicit double precision (a-h,o-z)
+  797     dimension xi(2)
+  798     common/hot/heat(2)
+  799     data xi   / -0.57735026,0.57735026/
+  800 c initialize the matrics
+  801     heat(1)=0.
+  802     heat(2)=0.
+  803 c calculate the jacobian (half of the total length)
+  804     vjacob=sqrt((x1-x2)**2+(y1-y2)**2)/2.
+  805     do 30 ixi=1,2
+  806     w1=(1.-xi(ixi))/2.
+  807     w2=(1.+xi(ixi))/2.
+  808     qvalue=value1*(1.-xi(ixi))/2.+value2*(1.+xi(ixi))/2.
+  809     heat(1)=heat(1)+qvalue*w1*vjacob
+  810     heat(2)=heat(2)+qvalue*w2*vjacob
+  811  30  continue
+  812     return
+  813     end
+  814 
+  815 
+  816     subroutine radb(x1,y1,x2,y2,t1,t2,s1,s2,f1,f2)
+  817     implicit double precision (a-h,o-z)
+  818     dimension xi(2)
+  819     common/rada/rad(2,2),rad0(2)
+  820     data xi   / -0.57735026,0.57735026/
+  821     rad0(1)=0.
+  822     rad0(2)=0.
+  823     rad(1,1)=0.
+  824     rad(1,2)=0.
+  825     rad(2,1)=0.
+  826     rad(2,2)=0.
+  827 c calculate the jacobian (half of the total length)
+  828     vjacob=sqrt((x1-x2)**2+(y1-y2)**2)/2.
+  829     do 30 ixi=1,2
+  830     shp1=(1.-xi(ixi))/2.
+  831     shp2=(1.+xi(ixi))/2.
+  832 c interpolate the temperature and volume fraction
+  833     theta=t1*shp1+t2*shp2
+  834     svolume=s1*shp1+s2*shp2
+  835     fvolume=f1*shp1+f2*shp2
+  836 c radiation for the surface area
+  837 c    call thermo(theta)
+  838 c### change buttom to be air cooling
+  839 c    coefrad=2904.63
+  840     coefrad=48.41
+  841     rad(1,1)=rad(1,1)+coefrad*shp1*shp1*vjacob
+  842     rad(1,2)=rad(1,2)+coefrad*shp1*shp2*vjacob
+  843     rad(2,1)=rad(2,1)+coefrad*shp2*shp1*vjacob
+  844     rad(2,2)=rad(2,2)+coefrad*shp2*shp2*vjacob
+  845 c radiation for the ambiant temperature
+  846     rad0(1)=rad0(1)+coefrad*shp1*300.*vjacob
+  847     rad0(2)=rad0(2)+coefrad*shp2*300.*vjacob
+  848  30  continue
+  849     return
+  850     end
+  851 
+  852     subroutine radi(x1,y1,x2,y2,t1,t2,s1,s2,f1,f2)
+  853     implicit double precision (a-h,o-z)
+  854     dimension xi(2)
+  855     common/rada/rad(2,2),rad0(2)
+  856     common/tconst/scond,fcond,scv,fcv,convection
+  857     data xi   / -0.57735026,0.57735026/
+  858     rad0(1)=0.
+  859     rad0(2)=0.
+  860     rad(1,1)=0.
+  861     rad(1,2)=0.
+  862     rad(2,1)=0.
+  863     rad(2,2)=0.
+  864 c calculate the jacobian (half of the total length)
+  865     vjacob=sqrt((x1-x2)**2+(y1-y2)**2)/2.
+  866     do 30 ixi=1,2
+  867     shp1=(1.-xi(ixi))/2.
+  868     shp2=(1.+xi(ixi))/2.
+  869 c interpolate the temperature and volume fraction
+  870     theta=t1*shp1+t2*shp2
+  871     svolume=s1*shp1+s2*shp2
+  872     fvolume=f1*shp1+f2*shp2
+  873 c radiation for the surface area
+  874     call thermo(theta)
+  875 c emissivity pi=0.79 from Li
+  876     pi=0.79
+  877 c radiation for the surface area
+  878     rad(1,1)=rad(1,1)+convection*shp1*shp1*vjacob+
+  879    . (pi*5.67e-8*(theta+300.)*(theta**2+300.**2))*shp1*shp1*vjacob
+  880     rad(1,2)=rad(1,2)+convection*shp1*shp2*vjacob+
+  881    . (pi*5.67e-8*(theta+300.)*(theta**2+300.**2))*shp1*shp2*vjacob
+  882     rad(2,1)=rad(2,1)+convection*shp2*shp1*vjacob+
+  883    . (pi*5.67e-8*(theta+300.)*(theta**2+300.**2))*shp2*shp1*vjacob
+  884     rad(2,2)=rad(2,2)+convection*shp2*shp2*vjacob+
+  885    . (pi*5.67e-8*(theta+300.)*(theta**2+300.**2))*shp2*shp2*vjacob
+  886 c emissivity pi=0.79 from Li
+  887     pi=0.79
+  888 c Stefan-Boltzmann constant 5.67 e-8 W/m2 K4
+  889     rad0(1)=rad0(1)+convection*shp1*300.*vjacob+300.*
+  890    . (pi*5.67e-8*(theta+300.)*(theta**2+300.**2))*shp1*vjacob
+  891     rad0(2)=rad0(2)+convection*shp2*300.*vjacob+300.*
+  892    . (pi*5.67e-8*(theta+300.)*(theta**2+300.**2))*shp2*vjacob
+  893  30  continue
+  894     return
+  895     end
+  896 
+  897 
+  898 
+  899 
+  900     subroutine volume
+  901     implicit double precision (a-h,o-z)
+  902     parameter(nmax=225,nemax=196,nbmax=60)
+  903     character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+  904    .          nvid,pnvid,cname,epcase
+  905     common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+  906    .          nvid,pnvid,cname,epcase
+  907     common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+  908    .          dtheta(nmax),ptk3(nmax),tk3(nmax)
+  909     common/volume/sfrac(nmax),ffrac(nmax),sdensity(nmax),fdensity(nmax)
+  910     common/growth/psfrac(nmax),growth(nemax,2)
+  911     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+  912     common/t/ne,inode,stemp,ftemp
+  913 c set up the carbon content
+  914     data x/.19/
+  915 c    data x/.3/
+  916 c set up the upper and lower limit of the phase diagram
+  917     data theta1,theta2,dtheta0,a,b/1535.,1130.,-405.,1.7,4.3/
+  918 c determine the upper limit of the transition temperature
+  919     ftemp=theta1+x/b*dtheta0
+  920 c determine the lower limit of the transition temperature
+  921     stemp=theta1+x/a*dtheta0
+  922 c initialize the volume fraction indicator
+  923     nsum=0
+  924 c replace the previous status
+  925     pnvid=nvid
+  926     nvid='all solid'
+  927     do 10 i=1,nnode
+  928 c store the previous fraction to psfrac
+  929     psfrac(i)=sfrac(i)
+  930 c calculating the density of the solid phase kg/m3
+  931     sdensity(i)=7.85e03
+  932 c is set to be room temperature
+  933     thetax=theta(i)-273.
+  934 c calculating the density of the fluid phase kg/m3
+  935     if(theta(i)-273..ge.1130.)then
+  936     if(thetax.gt.5000.)then
+  937     fdensity(i)=3.955e3
+  938     else
+  939     fdensity(i)=(7.015-(thetax-1535.)*0.883e-03)*1000.
+  940     end if
+  941     else
+  942     fdensity(i)=sdensity(i)
+  943     end if
+  944 c if the temperature larger than 1535. all become fluid
+  945     if(thetax.gt.1535.)then
+  946     ffrac(i)=1.
+  947     sfrac(i)=0.
+  948     end if
+  949 c if the temperature smaller than 1130. all become solid
+  950     if(thetax.lt.1130.)then
+  951     ffrac(i)=0.
+  952     sfrac(i)=1.
+  953     end if
+  954 c if in between calculating by phase diagram
+  955     if(thetax.ge.1130..and.thetax.le.1535.)then
+  956 c calculating the weight fraction of c in solid
+  957     sx=(thetax-theta1)/dtheta0*a
+  958 c calculating the weight fraction of c in liquid
+  959     fx=(thetax-theta1)/dtheta0*b
+  960 c if the x is inside the rage
+  961     if(x.ge.sx.and.x.le.fx)then
+  962 c calculating the volume fraction of the liquid phase
+  963     ffrac(i)=sdensity(i)*(sx-x)/
+  964    .(fdensity(i)*(x-fx)+sdensity(i)*(sx-x))
+  965 c calculating the volume fraction of the solid phase
+  966     sfrac(i)=1.-ffrac(i)
+  967     end if
+  968 c check if the calculated value is out of the range
+  969     if(x.gt.fx)then
+  970     ffrac(i)=1.
+  971     sfrac(i)=0.
+  972     end if
+  973     if(x.lt.sx)then
+  974     ffrac(i)=0.
+  975     sfrac(i)=1.
+  976     end if
+  977     end if
+  978 c accumulate the volume fraction indicator
+  979     if(sfrac(i).eq.1.)nsum=nsum+1
+  980  10  continue
+  981     if(nsum.eq.nnode)nvid='all solid'
+  982     if(nsum.eq.0)nvid='all fluid'
+  983     if(nsum.gt.0.and.nsum.lt.nnode)nvid='mixed'
+  984     print*,nvid
+  985     return
+  986     end
+  987 
+  988 
+  989 c calculating phase transformation from temperature
+  990     subroutine cctdiag
+  991     implicit double precision (a-h,o-z)
+  992     parameter(nmax=225,nemax=196,nbmax=60)
+  993     character*20 area
+  994     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+  995     common/volume/sfrac(nmax),ffrac(nmax),sdensity(nmax),fdensity(nmax)
+  996     common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+  997    .          dtheta(nmax),ptk3(nmax),tk3(nmax)
+  998     common/phase/strnph(nmax),pstrnph(nmax),dstrnph(nmax),dvf(nmax),
+  999    .          va(nmax),vb(nmax),vf(nmax),vp(nmax),vm(nmax),tmax(nmax)
+ 1000    common/cool/crate,theta0,thetaf,timef
+ 1001    common/check/area
+ 1002 c va : austensite volume fraction
+ 1003 c vb : bainite volume fraction
+ 1004 c vf : fearlite volume fraction
+ 1005 c vp : pearlite volume fraction
+ 1006 c vm : martensite volume fraction
+ 1007    theta0=870.
+ 1008    do 10 i=1,nnode
+ 1009    dvf(i)=0.
+ 1010    strnph(i)=0.
+ 1011    thetaf=theta(i)-273.
+ 1012    pthetaf=ptheta(i)-273.
+ 1013    tmax(i)=dmax1(tmax(i),theta(i))
+ 1014    if(sfrac(i).lt.1.)then
+ 1015    va(i)=0.
+ 1016    vb(i)=0.
+ 1017    vf(i)=0.
+ 1018    vp(i)=0.
+ 1019    vb(i)=0.
+ 1020    vm(i)=0.
+ 1021    pstrnph(i)=0.
+ 1022    dstrnph(i)=0.
+ 1023    go to 10
+ 1024    end if
+ 1025 c finding the max temperature to ensure it up to theta0 (800)
+ 1026 c if volume fraction less than 1.e-05
+ 1027 c if max temperature not exceeds 800 C
+ 1028 c no cct diagram
+ 1029 c   if(thetaf.le.0.or.sfrac(i).le.1.e-05.or.
+ 1030 c   .  tmax(i)-273..le.theta0)then
+ 1031    if(tmax(i)-273..le.theta0)then
+ 1032    va(i)=0.
+ 1033    vb(i)=0.
+ 1034    vf(i)=0.
+ 1035    vp(i)=1.
+ 1036    vm(i)=0.
+ 1037    pstrnph(i)=0.
+ 1038    dstrnph(i)=0.
+ 1039    go to 10
+ 1040    end if
+ 1041 c_______________________________________________________________
+ 1042 c above 800 and has solid then all austensite
+ 1043 c heating but not totally melt
+ 1044    if(thetaf.ge.theta0)then
+ 1045    va(i)=1.
+ 1046    vf(i)=0.
+ 1047    vp(i)=0.
+ 1048    vb(i)=0.
+ 1049    vm(i)=0.
+ 1050    go to 10
+ 1051    end if
+ 1052 c*******************************************************************
+ 1053 c real cct
+ 1054 c*******************************************************************
+ 1055 c if cooling occurs all after 800 c, standard procedure
+ 1056    if(dtheta(i).lt.0..and.pthetaf.le.theta0.and.
+ 1057   .thetaf.lt.theta0.and.tmax(i)-273.ge.theta0)then
+ 1058    if(va(i).le.1.e-02)go to 10
+ 1059 c determine the cooling time
+ 1060    crate=dtheta(i)/dtime
+ 1061 c determine the equilibrium cooling time
+ 1062    timef=(thetaf-theta0)/crate
+ 1063    call phase(thetaf,cva,cvf,cvp,cvb,cvm)
+ 1064 c determinte the shifted volumein fraction
+ 1065    timef=(pthetaf-theta0)/crate
+ 1066    call phase(pthetaf,sva,svf,svp,svb,svm)
+ 1067    if(sva.le.1.e-010)then
+ 1068    dv=va(i)
+ 1069    else
+ 1070    dv=va(i)/sva
+ 1071    end if
+ 1072    ddf=cvf-svf
+ 1073    ddp=cvp-svp
+ 1074    ddb=cvb-svb
+ 1075    ddm=cvm-svm
+ 1076 c increment of ferrite
+ 1077    dvf(i)=    ddf*dv
+ 1078    vf(i)=vf(i)+ddf*dv
+ 1079    vp(i)=vp(i)+ddp*dv
+ 1080    vb(i)=vb(i)+ddb*dv
+ 1081    vm(i)=vm(i)+ddm*dv
+ 1082 c remaining Austenite
+ 1083    va(i)=1.-(vf(i)+vp(i)+vb(i)+vm(i))
+ 1084    end if
+ 1085 c*******************************************************************
+ 1086  10  continue
+ 1087    return
+ 1088    end
+ 1089 
+ 1090 
+ 1091    subroutine phase(theta,va,vf,vp,vb,vm)
+ 1092    implicit double precision (a-h,o-z)
+ 1093    external xbar,ccurve,a100,a90,a50,a10,a00,bm
+ 1094    common/cool/crate,theta0,thetaf,timef
+ 1095    common/vcoef/power(2)
+ 1096    character*20 area,rstatus
+ 1097 c initialize all volume fraction before determined
+ 1098    va=0.
+ 1099    vf=0.
+ 1100    vp=0.
+ 1101      vb=0.
+ 1102      vm=0.
+ 1103 c*****************************************************
+ 1104      x=xbar(timef,thetaf/theta0)
+ 1105 c ************finding the primary roots of a100,a90,a50,a10,a00
+ 1106 c finding the intersection for a100
+ 1107      xi=log(0.1)
+ 1108      xf=log(2000.)
+ 1109      call troot(a100,ccurve,xi,xf,a100x,rstatus)
+ 1110 c finding the intection for a90
+ 1111      xi=log(0.1)
+ 1112      xf=log(2000.)
+ 1113      call troot(a90,ccurve,xi,xf,a90x,rstatus)
+ 1114 c finding the intection for a50
+ 1115      xi=log(0.1)
+ 1116      xf=log(2000.)
+ 1117      call troot(a50,ccurve,xi,xf,a50x,rstatus)
+ 1118 c finding the intection for a10
+ 1119      xi=log(0.1)
+ 1120      xf=log(2000.)
+ 1121      call troot(a10,ccurve,xi,xf,a10x,rstatus)
+ 1122 c finding the intection for a00
+ 1123      xi=log(0.1)
+ 1124      xf=log(2000.)
+ 1125      call troot(a00,ccurve,xi,xf,a00x,rstatus)
+ 1126 c finding the volume fraction for aus vx
+ 1127      a100y=a100(a100x)
+ 1128      a90y=a90(a90x)
+ 1129      a50y=a50(a50x)
+ 1130      a10y=a10(a10x)
+ 1131      a00y=a00(a00x)
+ 1132 c finding the volume fraction been transformed
+ 1133      call findvx(a100x,a90x,a50x,a10x,a00x,
+ 1134     .         a100y,a90y,a50y,a10y,a00y,x,vx,theta)
+ 1135 c vx represents the volume fraction Austensite been transformed
+ 1136 c initialize all volume fraction
+ 1137      va=0.
+ 1138      vf=0.
+ 1139      vp=0.
+ 1140      vb=0.
+ 1141      vm=0.
+ 1142 c checking the locating area
+ 1143 c*****************************************************
+ 1144 c full Austensite area (a area)
+ 1145 c*****************************************************
+ 1146      if(a100(x).lt.theta)then
+ 1147      area='a area'
+ 1148      va=1.
+ 1149      go to 100
+ 1150      end if
+ 1151 c*****************************************************
+ 1152 c pure Ferrite area checking
+ 1153 c*****************************************************
+ 1154      if(a100(x).gt.theta.and.fp(x).lt.theta.
+ 1155     .and.bfp(x).lt.theta)then
+ 1156      area='f area'
+ 1157      va=1.-vx
+ 1158      vf=vx
+ 1159      go to 100
+ 1160      end if
+ 1161 c*****************************************************
+ 1162 c pure Pearlite area checking
+ 1163 c*****************************************************
+ 1164      if(fp(x).gt.theta.and.a00(x).lt.theta.and.
+ 1165     .  bfp(x).lt.theta)then
+ 1166      area='p area'
+ 1167 c finding interection between curve and fp
+ 1168      xi=log(0.7)
+ 1169      xf=log(2000.)
+ 1170      call troot(fp,ccurve,xi,xf,xfp,rstatus)
+ 1171      thetafp=fp(xfp)
+ 1172 c xbar and theta on the intersection saturation value of fearlite
+ 1173      ttime=(thetafp-theta0)/crate
+ 1174 c saturation volume fraction of fearlite
+ 1175      va=1.-vx
+ 1176      vf=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1177      vp=vx-vf
+ 1178      go to 100
+ 1179      end if
+ 1180 c*****************************************************
+ 1181 c Bainite area checking
+ 1182 c*****************************************************
+ 1183      if(a100(x).gt.theta.and.bfp(x).gt.theta.and.
+ 1184     .   bm(x).lt.theta.and.a00(x).lt.theta)then
+ 1185      area='b area'
+ 1186 c finding interection between curve and fp
+ 1187      xi=log(0.7)
+ 1188      xf=log(2000.)
+ 1189      call troot(fp,ccurve,xi,xf,xfp,rstatus)
+ 1190      if(rstatus.eq.'no root')then
+ 1191      vfp=0.
+ 1192      else
+ 1193      thetafp=fp(xfp)
+ 1194      ttime=(thetafp-theta0)/crate
+ 1195 c the volume fraction at the intersection of fp curve
+ 1196      vfp=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1197      end if
+ 1198 c finding intersection between curve and bfp
+ 1199      xi=log(0.23)
+ 1200      xf=log(6.)
+ 1201      call troot(bfp,ccurve,xi,xf,xbfp,rstatus)
+ 1202      if(rstatus.eq.'no root')then
+ 1203      vbfp=0.
+ 1204      else
+ 1205      thetafp=bfp(xbfp)
+ 1206      ttime=(thetafp-theta0)/crate
+ 1207      vbfp=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1208      end if
+ 1209 c if no interection between fp and curve,
+ 1210      if(xfp.eq.0.)then
+ 1211      va=1.-vx
+ 1212      vf=vbfp
+ 1213      vb=vx-vbfp
+ 1214      go to 100
+ 1215      end if
+ 1216 c if no intersection between bfp and curve,(should also no intection
+ 1217 c between fp and curve)
+ 1218      if(xbfp.eq.0.)then
+ 1219      va=1.-vx
+ 1220      vb=vx
+ 1221      go to 100
+ 1222      end if
+ 1223 c if both has intersection ,
+ 1224      if(xfp.gt.0.and.xbfp.gt.0.)then
+ 1225      va=1.-vx
+ 1226      vf=vfp
+ 1227      vp=vbfp-vfp
+ 1228      vb=vx-vbfp
+ 1229      go to 100
+ 1230      end if
+ 1231      end if
+ 1232 c*****************************************************
+ 1233 c Martensite area checking
+ 1234 c*****************************************************
+ 1235      if(bm(x).gt.theta.and.a00(x).lt.theta)then
+ 1236      area='m area'
+ 1237 c finding interection between curve and fp
+ 1238      xi=log(0.7)
+ 1239      xf=log(2000.)
+ 1240      call troot(fp,ccurve,xi,xf,xfp,rstatus)
+ 1241      if(rstatus.eq.'no root')then
+ 1242      vfp=0.
+ 1243      else
+ 1244      thetafp=fp(xfp)
+ 1245      ttime=(thetafp-theta0)/crate
+ 1246      vfp=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1247      end if
+ 1248 c finding interection between curve and bfp
+ 1249      xi=log(0.23)
+ 1250      xf=log(6.)
+ 1251      call troot(bfp,ccurve,xi,xf,xbfp,rstatus)
+ 1252      if(rstatus.eq.'no root')then
+ 1253      vbfp=0.
+ 1254      else
+ 1255      thetafp=bfp(xbfp)
+ 1256      ttime=(thetafp-theta0)/crate
+ 1257      vbfp=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1258      end if
+ 1259 c finding intersection between curve and bm
+ 1260      xi=log(0.1)
+ 1261      xf=log(1.7)
+ 1262      call troot(bm,ccurve,xi,xf,xbm,rstatus)
+ 1263 c vbm must have root
+ 1264      thetafp=bm(xbm)
+ 1265      ttime=(thetafp-theta0)/crate
+ 1266      vbm=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1267 c if no intersection between fp and curve
+ 1268      if(xfp.eq.0.)then
+ 1269      va=1.-vx
+ 1270      vf=vbfp
+ 1271      vb=vbm-vbfp
+ 1272      vm=vx-vbm
+ 1273      go to 100
+ 1274      end if
+ 1275 c if no intersection between bfp and curve,(should also no intection
+ 1276 c between fp and curve)
+ 1277      if(xbfp.eq.0.)then
+ 1278      va=1.-vx
+ 1279      vb=vbm
+ 1280      vm=vx-vbm
+ 1281      go to 100
+ 1282      end if
+ 1283 c if both has intersection ,
+ 1284      if(xfp.gt.0.and.xbfp.gt.0.)then
+ 1285      va=1.-vx
+ 1286      vf=vfp
+ 1287      vp=vbfp-vfp
+ 1288      vb=vbm-vbfp
+ 1289      vm=vx-vbm
+ 1290      go to 100
+ 1291      end if
+ 1292      end if
+ 1293 c*****************************************************
+ 1294 c After transformation area checking
+ 1295 c*****************************************************
+ 1296 c in 6 area, remain the same
+ 1297      if(a00(x).gt.theta)then
+ 1298      area='no a area'
+ 1299 c check if has fp root
+ 1300      xi=log(0.7)
+ 1301      xf=log(2000.)
+ 1302      call troot(fp,ccurve,xi,xf,xfp,rstatus)
+ 1303 c if no root then is on the left side 1 and 2 intersections
+ 1304      if(rstatus.eq.'no root')then
+ 1305 c check if on the 2 intersection area
+ 1306                          xi=log(0.23)
+ 1307                          xf=log(6.)
+ 1308                          call troot(bfp,ccurve,xi,xf,xbfp,rstatus)
+ 1309 c if no root on bfp then only in 1 section area
+ 1310                      if(rstatus.eq.'no root')then
+ 1311                          xi=log(0.1)
+ 1312                          xf=log(1.7)
+ 1313                          call troot(bm,ccurve,xi,xf,xbm,rstatus)
+ 1314                          thetafp=bm(xbm)
+ 1315                          ttime=(thetafp-theta0)/crate
+ 1316                          vbm=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1317                          va=0.
+ 1318          vf=0.
+ 1319                          vp=0.
+ 1320                          vb=vbm
+ 1321                          vm=1.-vbm
+ 1322                          go to 100
+ 1323          else
+ 1324 c if has root on bfp then on 2 section
+ 1325 c finding value for bfp
+ 1326                          thetafp=bfp(xbfp)
+ 1327                          ttime=(thetafp-theta0)/crate
+ 1328                          vbfp=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1329 c finding value for bm
+ 1330                          xi=log(0.1)
+ 1331                          xf=log(1.7)
+ 1332                          call troot(bm,ccurve,xi,xf,xbm,rstatus)
+ 1333                          thetafp=bm(xbm)
+ 1334                          ttime=(thetafp-theta0)/crate
+ 1335                          vbm=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1336                          vf=vbfp
+ 1337                          vb=vbm-vbfp
+ 1338                          vm=1.-vbm
+ 1339          go to 100
+ 1340        end if
+ 1341 c *****************************************************
+ 1342 c if fp has root
+ 1343 c *****************************************************
+ 1344      else
+ 1345 c check if bfp has root
+ 1346          xi=log(0.23)
+ 1347          xf=log(6.)
+ 1348          call troot(bfp,ccurve,xi,xf,xbfp,rstatus)
+ 1349 c if bfp has no root then on the right side of 1 section
+ 1350                      if(rstatus.eq.'no root')then
+ 1351          thetafp=fp(xfp)
+ 1352          ttime=(thetafp-theta0)/crate
+ 1353                          va=0.
+ 1354                          vf=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1355                          vp=1.-vf
+ 1356                          vb=0.
+ 1357          vm=0.
+ 1358                          go to 100
+ 1359        else
+ 1360 c if fp has root check if bm has root
+ 1361                          xi=log(0.1)
+ 1362                          xf=log(1.7)
+ 1363                          call troot(bm,ccurve,xi,xf,xbm,rstatus)
+ 1364 c if bm has not root then in the middle of 2 section area
+ 1365                      if(rstatus.eq.'no root')then
+ 1366 c finding value of fp
+ 1367                          thetafp=fp(xfp)
+ 1368                          ttime=(thetafp-theta0)/crate
+ 1369                          vfp=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1370 c finding value of bfp
+ 1371                          thetafp=bfp(xbfp)
+ 1372                          ttime=(thetafp-theta0)/crate
+ 1373                          vbfp=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1374          va=0.
+ 1375                          vf=vfp
+ 1376                          vp=vbfp-vfp
+ 1377                          vb=1.-vbfp
+ 1378          vm=0.
+ 1379                          go to 100
+ 1380        else
+ 1381 c if bm has root then in the 3 section area
+ 1382 c finding valuve of fp
+ 1383                          thetafp=fp(xfp)
+ 1384                          ttime=(thetafp-theta0)/crate
+ 1385                          vfp=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1386 c finding value of bfp
+ 1387                          thetafp=bfp(xbfp)
+ 1388                          ttime=(thetafp-theta0)/crate
+ 1389                          vbfp=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1390 c finding value of bm
+ 1391                          call troot(bm,ccurve,xi,xf,xbm,rstatus)
+ 1392                          thetafp=bm(xbm)
+ 1393                          ttime=(thetafp-theta0)/crate
+ 1394                          vbm=1.-exp(-thetafp**power(1)*ttime**power(2))
+ 1395                          va=0.
+ 1396                          vf=vfp
+ 1397                          vp=vbfp-vfp
+ 1398                          vb=vbm-vbfp
+ 1399                          vm=1.-vbm
+ 1400                          go to 100
+ 1401          end if
+ 1402          end if
+ 1403        end if
+ 1404        end if
+ 1405  100  return
+ 1406      end
+ 1407 
+ 1408 
+ 1409 
+ 1410 c This program is to generate the CCT diagram on page 107
+ 1411 c 2/28/90 by Albert Sheng
+ 1412      subroutine cctcurve
+ 1413      implicit double precision (a-h,o-z)
+ 1414      open(8,file='x')
+ 1415      open(9,file='a100.y')
+ 1416      open(10,file='a90.y')
+ 1417      open(11,file='a50.y')
+ 1418      open(12,file='a10.y')
+ 1419      open(13,file='a00.y')
+ 1420      open(14,file='bm.x')
+ 1421      open(15,file='bm.y')
+ 1422      open(16,file='bfp.x')
+ 1423      open(17,file='bfp.y')
+ 1424      open(18,file='fp.x')
+ 1425      open(19,file='fp.y')
+ 1426 
+ 1427      do 10 x=log(0.1),log(2000.),(log(2000.)-log(0.1))/200.
+ 1428 c output a100 curve
+ 1429      write(8,*)x
+ 1430      write(9,*)a100(x)
+ 1431      write(10,*)a90(x)
+ 1432      write(11,*)a50(x)
+ 1433      write(12,*)a10(x)
+ 1434      write(13,*)a00(x)
+ 1435 c plot bm curve
+ 1436      if(x.le.log(1.7))then
+ 1437      write(14,*)x
+ 1438      write(15,*)bm(x)
+ 1439      end if
+ 1440 c plot bfp curve
+ 1441      if(x.ge.log(0.23).and.x.le.log(6.))then
+ 1442      write(16,*)x
+ 1443      write(17,*)bfp(x)
+ 1444      end if
+ 1445 c plot fp curve
+ 1446      if(x.ge.log(0.7).and.x.le.log(2000.))then
+ 1447      write(18,*)x
+ 1448      write(19,*)fp(x)
+ 1449      end if
+ 1450  10   continue
+ 1451      return
+ 1452      end
+ 1453 
+ 1454 
+ 1455      function xbar(time,theta)
+ 1456 c xbar function transfer time domain into log(bardiameter) domain
+ 1457      implicit double precision (a-h,o-z)
+ 1458      data c0,c1,e0,e1,e2/2.20626887318564,1.23812868667821,
+ 1459     .6.88511125225169,9.362976704534345E-003,0.211150819432928/
+ 1460      aa=log(0.1e0)
+ 1461      bb=log(2500.e0)
+ 1462      thetap=(2.*theta-1.1)/0.7
+ 1463      b0=c0+c1*thetap
+ 1464      b1=e0+e1*thetap+e2*(2.*thetap**2-1.)
+ 1465      xbar=0.5*((log(time)-b0)*(bb-aa)/b1+aa+bb)
+ 1466      return
+ 1467      end
+ 1468 
+ 1469 
+ 1470 c a100_x and a100_y 100% austenite
+ 1471 c when x=0 austenite >0
+ 1472      function a100(x)
+ 1473      implicit double precision (a-h,o-z)
+ 1474      dimension b(7)
+ 1475      data b/695.765781907970,
+ 1476     .      133.958278976231 ,
+ 1477     .      -77.7480995152071,
+ 1478     .      45.2662046740160,
+ 1479     .      -23.8196967436091,
+ 1480     .      11.9087474261754,
+ 1481     .      -6.44806908880682/
+ 1482      aa=log(0.1)
+ 1483      bb=log(2000.)
+ 1484 c change the range from [a,b] to [-1,1]
+ 1485      z=(2.*x-aa-bb)/(bb-aa)
+ 1486      a100=0.
+ 1487      do 30 i=1,7
+ 1488      a100=a100+b(i)*cheb(i-1,z)
+ 1489  30   continue
+ 1490      return
+ 1491      end
+ 1492 
+ 1493 c a90_x and a90_y 90% austenite
+ 1494 c when x=0 austenite >0
+ 1495      function a90(x)
+ 1496      implicit double precision (a-h,o-z)
+ 1497      dimension b(5)
+ 1498      data b/650.683978264756,
+ 1499     .      156.670409819559,
+ 1500     .      -84.6470852735050,
+ 1501     .      30.3973081512585,
+ 1502     .      4.89810687958947/
+ 1503      aa=log(0.1)
+ 1504      bb=log(2000.)
+ 1505 c change the range from [a,b] to [-1,1]
+ 1506      z=(2.*x-aa-bb)/(bb-aa)
+ 1507      a90=0.
+ 1508      do 30 i=1,5
+ 1509      a90=a90+b(i)*cheb(i-1,z)
+ 1510  30   continue
+ 1511      return
+ 1512      end
+ 1513 
+ 1514 
+ 1515 c a50_x and a50_y 50% austenite
+ 1516 c when x=0 austenite >0
+ 1517      function a50(x)
+ 1518      implicit double precision (a-h,o-z)
+ 1519      dimension b(5)
+ 1520      data b/606.032115323779,
+ 1521     .      172.777130033864,
+ 1522     .      -91.5632640627293,
+ 1523     .      26.1981949620063,
+ 1524     .      0.948907420028569/
+ 1525      aa=log(0.1)
+ 1526      bb=log(2000.)
+ 1527 c change the range from [a,b] to [-1,1]
+ 1528      z=(2.*x-aa-bb)/(bb-aa)
+ 1529      a50=0.
+ 1530      do 30 i=1,5
+ 1531      a50=a50+b(i)*cheb(i-1,z)
+ 1532  30   continue
+ 1533      return
+ 1534      end
+ 1535 
+ 1536 c a10_x and a10_y 10% austenite
+ 1537 c when x=0 austenite >0
+ 1538      function a10(x)
+ 1539      implicit double precision (a-h,o-z)
+ 1540      dimension b(7)
+ 1541      data b/531.156389047532,
+ 1542     .      196.548358737901,
+ 1543     .      -80.6353477280484,
+ 1544     .      2.44779837281945,
+ 1545     .      26.2913413670471,
+ 1546     .      -23.9521856933793,
+ 1547     .      6.71633055313402/
+ 1548      aa=log(0.1)
+ 1549      bb=log(2000.)
+ 1550 c change the range from [a,b] to [-1,1]
+ 1551      z=(2.*x-aa-bb)/(bb-aa)
+ 1552      a10=0.
+ 1553      do 30 i=1,7
+ 1554      a10=a10+b(i)*cheb(i-1,z)
+ 1555  30   continue
+ 1556      return
+ 1557      end
+ 1558 
+ 1559 
+ 1560 c a00_x and a00_y 00% austenite
+ 1561 c when x=0 austenite >0
+ 1562      function a00(x)
+ 1563      implicit double precision (a-h,o-z)
+ 1564      dimension b(19)
+ 1565      data b/472.141347250132,243.520380356513,-79.6737084675743,
+ 1566     .-23.2041286035158,44.0300232082725,-11.8753451139910,
+ 1567     .-16.9408757302420,14.9793534946935,-0.169506114918057,
+ 1568     .-9.81216287635566,6.21927132676693,2.91903857473304,
+ 1569     .-5.38626535612094,1.82154078716601,3.66660800892100,
+ 1570     .-2.84846490316363,-0.293821930465738,2.23664261944657,
+ 1571     .-1.32398968433389/
+ 1572      aa=log(0.1)
+ 1573      bb=log(2000.)
+ 1574 c change the range from [a,b] to [-1,1]
+ 1575      z=(2.*x-aa-bb)/(bb-aa)
+ 1576      a00=0.
+ 1577      do 30 i=1,19
+ 1578      a00=a00+b(i)*cheb(i-1,z)
+ 1579  30   continue
+ 1580      return
+ 1581      end
+ 1582 
+ 1583 
+ 1584 
+ 1585 c mb_x and mb_y martensite and bainite
+ 1586 c when x=0 mb >0
+ 1587      function bm(x)
+ 1588      implicit double precision (a-h,o-z)
+ 1589      dimension b(3)
+ 1590      data b/389.395580261642,
+ 1591     .      -15.3883470388454,
+ 1592     .      -4.46104154972445/
+ 1593      aa=log(0.1)
+ 1594      bb=log(1.7)
+ 1595 c change the range from [a,b] to [-1,1]
+ 1596      z=(2.*x-aa-bb)/(bb-aa)
+ 1597      bm=0.
+ 1598      do 30 i=1,3
+ 1599      bm=bm+b(i)*cheb(i-1,z)
+ 1600  30   continue
+ 1601      return
+ 1602      end
+ 1603 
+ 1604 c bfp_x and bfp_y bainite, pearlite and fearlite
+ 1605 c when x=0 bfp >0
+ 1606      function bfp(x)
+ 1607      implicit double precision (a-h,o-z)
+ 1608      dimension b(3)
+ 1609      data b/586.345677043283,
+ 1610     .      -14.4135643311956,
+ 1611     .      -0.442915455170996/
+ 1612      aa=log(0.23)
+ 1613      bb=log(6.)
+ 1614 c change the range from [a,b] to [-1,1]
+ 1615      z=(2.*x-aa-bb)/(bb-aa)
+ 1616      bfp=0.
+ 1617      do 30 i=1,3
+ 1618      bfp=bfp+b(i)*cheb(i-1,z)
+ 1619  30   continue
+ 1620      return
+ 1621      end
+ 1622 
+ 1623 
+ 1624 c fp_x and bf_y fearlite and pearlite
+ 1625 c when x=0 fp >0
+ 1626      function fp(x)
+ 1627      implicit double precision (a-h,o-z)
+ 1628      dimension b(4)
+ 1629      data b/653.107184719490,
+ 1630     .      42.4351023833193,
+ 1631     .      -12.3380263995331,
+ 1632     .      2.61277979437840/
+ 1633      aa=log(0.7)
+ 1634      bb=log(2000.)
+ 1635 c change the range from [a,b] to [-1,1]
+ 1636      z=(2.*x-aa-bb)/(bb-aa)
+ 1637      fp=0.
+ 1638      do 30 i=1,4
+ 1639      fp=fp+b(i)*cheb(i-1,z)
+ 1640  30   continue
+ 1641      return
+ 1642      end
+ 1643 
+ 1644 
+ 1645 
+ 1646 
+ 1647 c c chebychev polynomial
+ 1648      function cheb(n,x)
+ 1649      implicit double precision (a-h,o-z)
+ 1650      cheb0=1.
+ 1651      cheb1=x
+ 1652      if(n.eq.0)cheb=cheb0
+ 1653      if(n.eq.1)cheb=cheb1
+ 1654      if(n.ge.2)then
+ 1655      nterm=1
+ 1656  10   nterm=nterm+1
+ 1657      cheb=2.*x*cheb1-cheb0
+ 1658      cheb0=cheb1
+ 1659      cheb1=cheb
+ 1660      if(nterm.lt.n)go to 10
+ 1661      end if
+ 1662      return
+ 1663      end
+ 1664 
+ 1665 
+ 1666      subroutine troot(f1,f2,xi,xfi,rootx,rstatus)
+ 1667      implicit double precision (a-h,o-z)
+ 1668      dimension xroot(5)
+ 1669      character*20 rstatus
+ 1670      data eps/1.e-4/
+ 1671      f(x)=f1(x)-f2(x)
+ 1672      iroot=0
+ 1673      xf=xi+0.1
+ 1674      a=f(xi)
+ 1675  93  b=f(xf)
+ 1676      k=0
+ 1677      s=xf
+ 1678      t=b
+ 1679      if(a*b)2,2,4
+ 1680  2   u=xf-b*(xf-xi)/(b-a)
+ 1681      k=k+1
+ 1682      if(abs(u-xf)-eps)5,5,6
+ 1683  6   xi=xf
+ 1684      a=b
+ 1685      xf=u
+ 1686      b=f(u)
+ 1687      if(k-200)2,2,4
+ 1688  5   xroot(iroot+1)=u
+ 1689      iroot=iroot+1
+ 1690  4   a=t
+ 1691      xi=s
+ 1692      xf=s+0.1
+ 1693      if(xf-xfi)93,30,30
+ 1694  30  if(iroot.ge.1)then
+ 1695      rootx=xroot(1)
+ 1696      rstatus='has root'
+ 1697      end if
+ 1698      if(iroot.eq.0)then
+ 1699      rootx=0.
+ 1700      rstatus='no root'
+ 1701      end if
+ 1702      return
+ 1703      end
+ 1704 c cooling curve for current position
+ 1705 c this x represents logx=x' already
+ 1706 c xbar function transfer time domain into log(bardiameter) domai\n
+ 1707      function ccurve(x)
+ 1708      implicit double precision (a-h,o-z)
+ 1709      common/cool/crate,theta0,thetaf,timef
+ 1710      data c0,c1,e0,e1,e2/2.20626887318564,1.23812868667821,
+ 1711     .6.88511125225169,9.362976704534345E-003,0.211150819432928/
+ 1712 c normalize the theta
+ 1713      thetan=thetaf/theta0
+ 1714      aa=log(0.1e0)
+ 1715      bb=log(2500.e0)
+ 1716      thetap=(2.*thetan-1.1)/0.7
+ 1717      b0=c0+c1*thetap
+ 1718      b1=e0+e1*thetap+e2*(2.*thetap**2-1.)
+ 1719      ccurve=crate*exp(b0+b1*(2.*x-aa-bb)/(bb-aa))+theta0
+ 1720      return
+ 1721      end
+ 1722 
+ 1723 
+ 1724 c finding the volume fraction vx, vx represents the amout of
+ 1725 c austensite beeing transform
+ 1726 c x1,x2,x3,x4,x5 are xbar
+ 1727 c y1,y2,y3,y4,y4 are theta
+ 1728      subroutine findvx(x1,x2,x3,x4,x5,
+ 1729     .             y1,y2,y3,y4,y5,x0,vx,theta)
+ 1730      implicit double precision (a-h,o-z)
+ 1731      dimension a(2,2),f(2),x(5),y(5),c(5)
+ 1732      common/cool/crate,theta0,thetaf,timef
+ 1733      common/vcoef/power(2)
+ 1734      data c0,c1,e0,e1,e2/2.20626887318564,1.23812868667821,
+ 1735     .6.88511125225169,9.362976704534345E-003,0.211150819432928/
+ 1736 c min at beginning vx=0.01 log(-log(1-vx)) vx=0.01--->0.99
+ 1737      data c/-4.6,-2.25,-0.36651,0.834,1.527/
+ 1738 c 10e-5
+ 1739 c     data a,b,c/-11.5,-0.3665,2.4434/
+ 1740 c normalize the theta
+ 1741      thetan=thetaf/theta0
+ 1742      vx=0.
+ 1743      aa=log(0.1)
+ 1744      bb=log(2500.)
+ 1745      thetap=(2.*thetan-1.1)/0.7
+ 1746      b0=c0+c1*thetap
+ 1747      b1=e0+e1*thetap+e2*(2.*thetap**2-1.)
+ 1748      x(1)=x1
+ 1749      x(2)=x2
+ 1750      x(3)=x3
+ 1751      x(4)=x4
+ 1752      x(5)=x5
+ 1753      y(1)=y1
+ 1754      y(2)=y2
+ 1755      y(3)=y3
+ 1756      y(4)=y4
+ 1757      y(5)=y5
+ 1758      a(1,1)=0.
+ 1759      a(1,2)=0.
+ 1760      a(2,1)=0.
+ 1761      a(2,2)=0.
+ 1762      f(1)=0.
+ 1763      f(2)=0.
+ 1764      power(1)=0.
+ 1765      power(2)=0.
+ 1766 c change the domain from xbar to log(cooling time)
+ 1767      do 10 i=1,5
+ 1768      clog=(b0+b1*(2.*x(i)-aa-bb)/(bb-aa))
+ 1769      a(1,1)=a(1,1)+log(y(i))*log(y(i))
+ 1770      a(1,2)=a(1,2)+log(y(i))*clog
+ 1771      a(2,2)=a(2,2)+clog*clog
+ 1772      f(1)=f(1)+log(y(i))*c(i)
+ 1773      f(2)=f(2)+clog*c(i)
+ 1774  10   continue
+ 1775      a(2,1)=a(1,2)
+ 1776      call dlslsf(2,a,2,f,power)
+ 1777 c     print*,'power=',power(1),power(2)
+ 1778 c if thetaf is outside the area no transformation occurs
+ 1779      if(a00(x0).gt.theta)then
+ 1780      vx=1.
+ 1781      go to 20
+ 1782      end if
+ 1783 c using the Avrami equation
+ 1784      ttime=(theta-theta0)/crate
+ 1785      if(abs(thetaf**power(1)*ttime**power(2)).gt.1.e05)then
+ 1786      vx=1.
+ 1787      else
+ 1788      vx=1.-exp(-theta**power(1)*ttime**power(2))
+ 1789      end if
+ 1790  20   return
+ 1791      end
+ 1792 
+ 1793 
+ 1794 
+ 1795      subroutine treform
+ 1796      implicit double precision (a-h,o-z)
+ 1797      parameter(nmax=225,nemax=196,nbmax=60)
+ 1798      common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 1799      common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+ 1800     .             dtheta(nmax),ptk3(nmax),tk3(nmax)
+ 1801      common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+ 1802      common/phase/stmph(nmax),pstrnph(nmax),dstrnph(nmax),dvf(nmax),
+ 1803     .         va(nmax),vb(nmax),vf(nmax),vp(nmax),vm(nmax),tmax(nmax)
+ 1804      theta0=870.
+ 1805      do 10 i=1,nnode
+ 1806 c determine the current total phase strain
+ 1807      strnph(i)=(vb(i)*0.033+vm(i)*0.044)/3.
+ 1808 c     stmph(i)=vm(i)*0.044/3.
+ 1809 c   delterme the increment phase strain
+ 1810      dstrnph(i)=strnph(i)-pstrnph(i)
+ 1811 c replace the previous phase strain for the next time increment
+ 1812      pstrnph(i)=strnph(i)
+ 1813 c calculating the temperature increment
+ 1814      dtheta(i)=theta(i)-ptheta(i)
+ 1815 c restore the previous value
+ 1816      ptheta(i)=theta(i)
+ 1817      ptk3(i)=tk3(i)
+ 1818  10   continue
+ 1819      return
+ 1820      end
+ 1821 
+ 1822 
+ 1823 
+ 1824      subroutine toutput
+ 1825      implicit double precision (a-h,o-z)
+ 1826      parameter(nmax=225,nemax=196,nbmax=60)
+ 1827      character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 1828     .         nvid,pnvid,cname,epcase
+ 1829      common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 1830     .         nvid,pnvid,cname,epcase
+ 1831      common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 1832      common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+ 1833      common/volume/sfrac(nmax),ffrac(nmax),sdensity(nmax),fdensity(nmax)
+ 1834      common/growth/psfrac(nmax),growth(nemax,2)
+ 1835      common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+ 1836     .             dtheta(nmax),ptk3(nmax),tk3(nmax)
+ 1837      common/phase/stmph(nmax),pstrnph(nmax),dstrnph(nmax),dvf(nmax),
+ 1838     .         va(nmax),vb(nmax),vf(nmax),vp(nmax),vm(nmax),tmax(nmax)
+ 1839      write(8,*)'the current time is ',time
+ 1840      if(id.eq.'mixed'.or.cctpath.eq.'phase')
+ 1841     .   write(9,*)'the current time is ',time
+ 1842 c    write(8,*)'node  temperature (K)   d temperature (K)'
+ 1843      if(id.eq.'mixed'.and.cctpath.eq.'no phase')
+ 1844     .   write(9,*)'node    volume fracion of solid'
+ 1845      if(cctpath.eq.'phase')
+ 1846     .   write(9,*)'
+ 1847     .node, fraction, austensite, pearlite, ferrite,bainite, martensite, phase strain'
+ 1848      do 10 i=1,nnode
+ 1849      if(tpath.ne.'no theta')write(8,101)i,theta(i)
+ 1850 c    if(tpath.ne.'no theta')write(8,*)theta(i)
+ 1851      if(id.eq.'mixed'.and.cctpath.eq.'no phase')write(9,101)i,sfrac(i)
+ 1852      if(cctpath.eq.'phase')
+ 1853     . write(9,707)i,sfrac(i),va(i),vp(i),vf(i),vb(i),vm(i),dstrnph(i)
+ 1854  10   continue
+ 1855 c determine the crystal growth
+ 1856      if(nvid.eq.'mixed'.and.pnvid.eq.'mixed')then
+ 1857      write(14,*)'the current time is ',time
+ 1858      write(14,*)'node  x growth direction      y growth direction'
+ 1859      do 20 ne=1,nelem
+ 1860      ip1=iel(ne,1)
+ 1861      ip2=iel(ne,2)
+ 1862      ip3=iel(ne,3)
+ 1863      ip4=iel(ne,4)
+ 1864      cvolume=( sfrac(ip1)+ sfrac(ip2)+ sfrac(ip3)+ sfrac(ip4))*0.25
+ 1865      pvolume=(psfrac(ip1)+psfrac(ip2)+psfrac(ip3)+psfrac(ip4))*0.25
+ 1866 c only when if solidified,
+ 1867      if(cvolume.gt.pvolume)then
+ 1868      call grow(xcod(ip1),ycod(ip1),xcod(ip2),ycod(ip2),
+ 1869     .         xcod(ip3),ycod(ip3),xcod(ip4),ycod(ip4),
+ 1870     .         theta(ip1),theta(ip2),theta(ip3),theta(ip4),
+ 1871     .         growth(ne,1),growth(ne,2))
+ 1872      end if
+ 1873      write(14,202)ne,growth(ne,1),growth(ne,2)
+ 1874  20   continue
+ 1875      end if
+ 1876  101  format(i3,1(',',e10.4))
+ 1877 c 101  format(i3,2(',',e10.4))
+ 1878  707  format(i3,7(',',e10.4))
+ 1879  202  format(i3,2(',',e10.4))
+ 1880      return
+ 1881      end
+ 1882 
+ 1883 
+ 1884      subroutine grow(x1,y1,x2,y2,x3,y3,x4,y4,th1,th2,th3,th4,
+ 1885     .             growthx,growthy)
+ 1886      implicit double precision (a-h,o-z)
+ 1887      dimension x(4),y(4),xi(0:2),eta(0:2),shapn(4),vjn(2,2),derin(2,4)
+ 1888      data xi   / 0.,-0.57735026,0.57735026/
+ 1889      data eta  / 0.,-0.57735026,0.57735026/
+ 1890 c store the coordinate in the local array
+ 1891      x(1)=x1
+ 1892      y(1)=y1
+ 1893      x(2)=x2
+ 1894      y(2)=y2
+ 1895      x(3)=x3
+ 1896      y(3)=y3
+ 1897      x(4)=x4
+ 1898      y(4)=y4
+ 1899      growthx=0.
+ 1900      growthy=0.
+ 1901      dvolume=0.
+ 1902      do 30 ixi=1,2
+ 1903      do 40 ieta=1,2
+ 1904 c define the shape function in an usual way
+ 1905      shapn(1)=(1.-xi(ixi))*(1.-eta(ieta))/4.
+ 1906      shapn(2)=(1.+xi(ixi))*(1.-eta(ieta))/4.
+ 1907      shapn(3)=(1.+xi(ixi))*(1.+eta(ieta))/4.
+ 1908      shapn(4)=(1.-xi(ixi))*(1.+eta(ieta))/4.
+ 1909 c the derivatives using usual shape functions
+ 1910      derin(1,1)=-(1.-eta(ieta))/4.
+ 1911      derin(1,2)= (1.-eta(ieta))/4.
+ 1912      derin(1,3)= (1.+eta(ieta))/4.
+ 1913      derin(1,4)=-(1.+eta(ieta))/4.
+ 1914 
+ 1915      derin(2,1)=-(1.-xi(ixi))/4.
+ 1916      derin(2,2)=-(1.+xi(ixi))/4.
+ 1917      derin(2,3)= (1.+xi(ixi))/4.
+ 1918      derin(2,4)= (1.-xi(ixi))/4.
+ 1919 c initilize the jacobian matrix
+ 1920      do 50 i=1,2
+ 1921      do 60 j=1,2
+ 1922      vjn(i,j)=0.
+ 1923  60   continue
+ 1924  50   continue
+ 1925 c define jacobian components
+ 1926      do 100 nn=1,4
+ 1927 c jacobian of usual shape functions
+ 1928      vjn(1,1)=vjn(1,1)+derin(1,nn)*x(nn)
+ 1929      vjn(1,2)=vjn(1,2)+derin(1,nn)*y(nn)
+ 1930      vjn(2,1)=vjn(2,1)+derin(2,nn)*x(nn)
+ 1931      vjn(2,2)=vjn(2,2)+derin(2,nn)*y(nn)
+ 1932  100  continue
+ 1933 c calculate the jacobian
+ 1934      vjacon=vjn(1,1)*vjn(2,2)-vjn(1,2)*vjn(2,1)
+ 1935      dn1x= (derin(1,1)*vjn(2,2)-derin(2,1)*vjn(1,2))/vjacon
+ 1936      dn2x= (derin(1,2)*vjn(2,2)-derin(2,2)*vjn(1,2))/vjacon
+ 1937      dn3x= (derin(1,3)*vjn(2,2)-derin(2,3)*vjn(1,2))/vjacon
+ 1938      dn4x= (derin(1,4)*vjn(2,2)-derin(2,4)*vjn(1,2))/vjacon
+ 1939      dn1y=(-derin(1,1)*vjn(2,1)+derin(2,1)*vjn(1,1))/vjacon
+ 1940      dn2y=(-derin(1,2)*vjn(2,1)+derin(2,2)*vjn(1,1))/vjacon
+ 1941      dn3y=(-derin(1,3)*vjn(2,1)+derin(2,3)*vjn(1,1))/vjacon
+ 1942      dn4y=(-derin(1,4)*vjn(2,1)+derin(2,4)*vjn(1,1))/vjacon
+ 1943 c determine the normal unit vector of temperature
+ 1944      growthx=growthx+(dn1x*th1+dn2x*th2+dn3x*th3+dn4x*th4)
+ 1945      growthy=growthy+(dn1y*th1+dn2y*th2+dn3y*th3+dn4y*th4)
+ 1946 c volume
+ 1947      dvolume=dvolume+vjacon
+ 1948  40   continue
+ 1949  30   continue
+ 1950      rr=sqrt(growthx*growthx+growthy*growthy)
+ 1951      growthx=growthx/rr
+ 1952      growthy=growthy/rr
+ 1953      return
+ 1954      end
+ 1955 
+ 1956 
+ 1957 
+ 1958      subroutine forms
+ 1959      implicit double precision (a-h,o-z)
+ 1960      parameter(nmax=225,nemax=196,nbmax=60)
+ 1961      character*40 sbc(2*nmax)
+ 1962      common/matrix/sf1(2*nmax,2*nmax),sf3(2*nmax)
+ 1963      common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 1964      common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+ 1965      common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+ 1966     .             dtheta(nmax),ptk3(nmax),tk3(nmax)
+ 1967      common/solid/su(2*nmax),du(2*nmax),psu(2*nmax)
+ 1968      common/phase/stmph(nmax),pstrnph(nmax),dstrnph(nmax),dvf(nmax),
+ 1969     .         va(nmax),vb(nmax),vf(nmax),vp(nmax),vm(nmax),tmax(nmax)
+ 1970      common/s_boundary/sbc,svalue(2*nmax)
+ 1971      common/s_strain/dstrnxx(nemax,4),dstrnyy(nemax,4),
+ 1972     .           dstrnxy(nemax,4),dstrnzz(nemax,4),
+ 1973     .           dstrnexx(nemax,4),dstrneyy(nemax,4),
+ 1974     .           dstrnexy(nemax,4),dstrnezz(nemax,4),
+ 1975     .           dstrnpxx(nemax,4),dstrnpyy(nemax,4),
+ 1976     .           dstrnpxy(nemax,4),dstrnpzz(nemax,4),pwork(nemax,4)
+ 1977      common/tstrain/tstrnexx(nemax,4),tstrneyy(nemax,4),
+ 1978     .           tstrnexy(nemax,4),tstrnezz(nemax,4),
+ 1979     .           tstrnpxx(nemax,4),tstrnpyy(nemax,4),
+ 1980     .           tstrnpxy(nemax,4),tstrnpzz(nemax,4),
+ 1981     .           tstrnxx(nemax,4),tstrnyy(nemax,4),
+ 1982     .           tstrnxy(nemax,4),
+ 1983     .           p_zone(nemax,4)
+ 1984      common/volume/sfrac(nmax),ffrac(nmax),sdensity(nmax),fdensity(nmax)
+ 1985      common/s_link/sk(8,8),skvp(8),skdi(8)
+ 1986 c initialize the matrix
+ 1987      do 10 j=1,2*nnode
+ 1988      do 20 i=1,2*nnode
+ 1989      sf1(i,j)=0.
+ 1990  20   continue
+ 1991      sf3(j)=0.
+ 1992  10   continue
+ 1993 c calculating the matrics components
+ 1994      do 50 ne=1,nelem
+ 1995      ip1=iel(ne,1)
+ 1996      ip2=iel(ne,2)
+ 1997      ip3=iel(ne,3)
+ 1998      ip4=iel(ne,4)
+ 1999 c calculating the submatrics
+ 2000 c if the element is totally fluid, then only leave diagonal term be 1
+ 2001      call sshape(xcod(ip1),ycod(ip1),xcod(ip2),ycod(ip2),
+ 2002     .         xcod(ip3),ycod(ip3),xcod(ip4),ycod(ip4),
+ 2003     .       theta(ip1),theta(ip2),theta(ip3),theta(ip4),
+ 2004     .      dtheta(ip1),dtheta(ip2),dtheta(ip3),dtheta(ip4),
+ 2005     .     pstrnph(ip1),pstrnph(ip2),pstrnph(ip3),pstrnph(ip4),
+ 2006     .     tstrnpxx(ne,1),tstrnpyy(ne,1),tstrnpxy(ne,1),tstrnpzz(ne,1),
+ 2007     .     tstrnpxx(ne,2),tstrnpyy(ne,2),tstrnpxy(ne,2),tstrnpzz(ne,2),
+ 2008     .     tstrnpxx(ne,3),tstrnpyy(ne,3),tstrnpxy(ne,3),tstrnpzz(ne,3),
+ 2009     .     tstrnpxx(ne,4),tstrnpyy(ne,4),tstrnpxy(ne,4),tstrnpzz(ne,4))
+ 2010 c accumulate the submatrics
+ 2011      do 60 i=1,4
+ 2012      ip=iel(ne,i)
+ 2013      do 70 j=1,4
+ 2014      jp=iel(ne,j)
+ 2015      sf1(2*ip-1,2*jp-1)=sf1(2*ip-1,2*jp-1)+sk(2*i-1,2*j-1)
+ 2016      sf1(2*ip-1,2*jp  )=sf1(2*ip-1,2*jp  )+sk(2*i-1,2*j  )
+ 2017      sf1(2*ip  ,2*jp-1)=sf1(2*ip  ,2*jp-1)+sk(2*i  ,2*j-1)
+ 2018      sf1(2*ip  ,2*jp  )=sf1(2*ip  ,2*jp  )+sk(2*i  ,2*j  )
+ 2019  70   continue
+ 2020 c accumulate the inelastic term
+ 2021      sf3(2*ip-1)=sf3(2*ip-1)+skvp(2*i-1)+skdi(2*i-1)
+ 2022      sf3(2*ip  )=sf3(2*ip  )+skvp(2*i  )+skdi(2*i  )
+ 2023  60   continue
+ 2024  50   continue
+ 2025 c add boundary condition and arrange the system equation
+ 2026      do 100 i=1,nnode
+ 2027 c x displacement prescribed
+ 2028      if(sbc(2*i-1).eq.'x solid displ prescribed')then
+ 2029      do 120 j=1,2*nnode
+ 2030      sf3(j)=sf3(j)-sf1(j,2*i-1)*svalue(2*i-1)
+ 2031      sf1(2*i-1,j)=0.
+ 2032      sf1(j,2*i-1)=0.
+ 2033  120  continue
+ 2034      sf1(2*i-1,2*i-1)=1.
+ 2035      sf3(2*i-1)=svalue(2*i-1)
+ 2036      end if
+ 2037 c y displacement prescribed
+ 2038      if(sbc(2*i).eq.'y solid displ prescribed')then
+ 2039      do 130 j=1,2*nnode
+ 2040      sf3(j)=sf3(j)-sf1(j,2*i  )*svalue(2*i  )
+ 2041      sf1(2*i  ,j)=0.
+ 2042      sf1(j,2*i  )=0.
+ 2043  130  continue
+ 2044      sf1(2*i  ,2*i  )=1.
+ 2045      sf3(2*i  )=svalue(2*i  )
+ 2046      end if
+ 2047 c x force prescribed
+ 2048      if(sbc(2*i-1).eq.'x solid force prescribed')
+ 2049     .sf3(2*i-1)=sf3(2*i-1)+svalue(2*i-1)
+ 2050 c y force prescribed
+ 2051      if(sbc(2*i  ).eq.'y solid force prescribed')
+ 2052     .sf3(2*i  )=sf3(2*i  )+svalue(2*i  )
+ 2053  100  continue
+ 2054      return
+ 2055      end
+ 2056 
+ 2057 
+ 2058      subroutine sshape(x1,y1,x2,y2,x3,y3,x4,y4,th1,th2,th3,th4,
+ 2059     .           dtheta1,dtheta2,dtheta3,dtheta4,
+ 2060     .           depsph1,depsph2,depsph3,depsph4,
+ 2061     .     spxx1,spyy1,spxy1,spzz1,spxx2,spyy2,spxy2,spzz2,
+ 2062     .     spxx3,spyy3,spxy3,spzz3,spxx4,spyy4,spxy4,spzz4)
+ 2063      implicit double precision (a-h,o-z)
+ 2064      dimension x(4),y(4),xi(0:2),eta(0:2),shapn(4),vjn(2,2),b(3,8),
+ 2065     .         derin(2,4),dstrnp(3,4),pemode(3,3)
+ 2066      character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 2067     .         nvid,pnvid,cname,epcase
+ 2068      common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 2069     .         nvid,pnvid,cname,epcase
+ 2070      common/sconst/emode(3,3),rmu,rlambda,e,poisson,bulk,expcof
+ 2071      common/s_link/sk(8,8),skvp(8),skdi(8)
+ 2072      data xi   / 0.,-0.57735026,0.57735026/
+ 2073      data eta  / 0.,-0.57735026,0.57735026/
+ 2074      expcof=1.17e-05
+ 2075      do 10 j=1,8
+ 2076      skvp(j)=0.
+ 2077      skdi(j)=0.
+ 2078      do 20 i=1,8
+ 2079      sk(i,j)=0.
+ 2080  20   continue
+ 2081      do 30 k=1,3
+ 2082      b(k,j)=0.
+ 2083  30   continue
+ 2084  10   continue
+ 2085 c store the coordinate in the local array
+ 2086      x(1)=x1
+ 2087      y(1)=y1
+ 2088      x(2)=x2
+ 2089      y(2)=y2
+ 2090      x(3)=x3
+ 2091      y(3)=y3
+ 2092      x(4)=x4
+ 2093      y(4)=y4
+ 2094 c plane strain relation
+ 2095      if(pcase.eq.'plane strain')then
+ 2096 c xx component
+ 2097      dstrnp(1,1)=(spxx1+poisson*spzz1)
+ 2098      dstrnp(1,2)=(spxx2+poisson*spzz2)
+ 2099      dstrnp(1,3)=(spxx3+poisson*spzz3)
+ 2100      dstrnp(1,4)=(spxx4+poisson*spzz4)
+ 2101 c yy component
+ 2102      dstrnp(2,1)=(spyy1+poisson*spzz1)
+ 2103      dstrnp(2,2)=(spyy2+poisson*spzz2)
+ 2104      dstrnp(2,3)=(spyy3+poisson*spzz3)
+ 2105      dstrnp(2,4)=(spyy4+poisson*spzz4)
+ 2106 c xy component
+ 2107      dstrnp(3,1)=2.*spxy1
+ 2108      dstrnp(3,2)=2.*spxy2
+ 2109      dstrnp(3,3)=2.*spxy3
+ 2110      dstrnp(3,4)=2.*spxy4
+ 2111      end if
+ 2112 c plane stress relation
+ 2113      if(pcase.eq.'plane stress')then
+ 2114 c xx component
+ 2115      dstrnp(1,1)=spxx1
+ 2116      dstrnp(1,2)=spxx2
+ 2117      dstrnp(1,3)=spxx3
+ 2118      dstrnp(1,4)=spxx4
+ 2119 c yy component
+ 2120      dstrnp(2,1)=spyy1
+ 2121      dstrnp(2,2)=spyy2
+ 2122      dstrnp(2,3)=spyy3
+ 2123      dstrnp(2,4)=spyy4
+ 2124 c xy component
+ 2125      dstrnp(3,1)=2.*spxy1
+ 2126      dstrnp(3,2)=2.*spxy2
+ 2127      dstrnp(3,3)=2.*spxy3
+ 2128      dstrnp(3,4)=2.*spxy4
+ 2129      end if
+ 2130 c summing up gaussian integratin points
+ 2131      do 60 ixi=1,2
+ 2132      do 70 ieta=1,2
+ 2133 c define the order of the internal point
+ 2134      if(ixi.eq.1.and.ieta.eq.1)kk=1
+ 2135      if(ixi.eq.2.and.ieta.eq.1)kk=2
+ 2136      if(ixi.eq.2.and.ieta.eq.2)kk=3
+ 2137      if(ixi.eq.1.and.ieta.eq.2)kk=4
+ 2138 c define the shape function in an usual way
+ 2139      shapn(1)=(1.-xi(ixi))*(1.-eta(ieta))/4.
+ 2140      shapn(2)=(1.+xi(ixi))*(1.-eta(ieta))/4.
+ 2141      shapn(3)=(1.+xi(ixi))*(1.+eta(ieta))/4.
+ 2142      shapn(4)=(1.-xi(ixi))*(1.+eta(ieta))/4.
+ 2143 c interpolating the temperature according to the nodal temperature
+ 2144      thetaint=th1*shapn(1)+th2*shapn(2)+
+ 2145     .         th3*shapn(3)+th4*shapn(4)
+ 2146 c determine the dialational strain increment
+ 2147      dtheta=(dtheta1*shapn(1)+dtheta2*shapn(2)+
+ 2148     .         dtheta3*shapn(3)+dtheta4*shapn(4))
+ 2149      dthstn=(thetaint-300.)*expcof
+ 2150      depsph=depsph1*shapn(1)+depsph2*shapn(2)+
+ 2151     .       depsph3*shapn(3)+depsph4*shapn(4)
+ 2152 c interpolating x and y
+ 2153      xx=x(1)*shapn(1)+x(2)*shapn(2)+x(3)*shapn(3)+x(4)*shapn(4)
+ 2154      yy=y(1)*shapn(1)+y(2)*shapn(2)+y(3)*shapn(3)+y(4)*shapn(4)
+ 2155 c modulus for solid
+ 2156      call smodulus(thetaint-dtheta,xx,yy)
+ 2157 c replace the previous elastic constant
+ 2158      pemode(1,1)=emode(1,1)
+ 2159      pemode(1,2)=emode(1,2)
+ 2160      pemode(1,3)=emode(1,3)
+ 2161      pemode(2,1)=emode(2,1)
+ 2162      pemode(2,2)=emode(2,2)
+ 2163      pemode(2,3)=emode(2,3)
+ 2164      pemode(3,1)=emode(3,1)
+ 2165      pemode(3,2)=emode(3,2)
+ 2166      pemode(3,3)=emode(3,3)
+ 2167      call smodulus(thetaint,xx,yy)
+ 2168      if(pcase.eq.'plane strain')then
+ 2169 c#####
+ 2170      dthstn=dthstn*(1.+poisson)
+ 2171 c    dthstn=0.
+ 2172 
+ 2173      depsph=depsph*(1.+poisson)
+ 2174 c check for inhomogeneous problem
+ 2175 c    r=sqrt(xx*xx+yy*yy)
+ 2176 c    if(r.le.1.e-02)depsph=6.6e-03*(1.+poisson)
+ 2177      end if
+ 2178 c the derivatives using usual shape functions  n
+ 2179      derin(1,1)=-(1.-eta(ieta))/4.
+ 2180      derin(1,2)= (1.-eta(ieta))/4.
+ 2181      derin(1,3)= (1.+eta(ieta))/4.
+ 2182      derin(1,4)=-(1.+eta(ieta))/4.
+ 2183 
+ 2184      derin(2,1)=-(1.-xi(ixi))/4.
+ 2185      derin(2,2)=-(1.+xi(ixi))/4.
+ 2186      derin(2,3)= (1.+xi(ixi))/4.
+ 2187      derin(2,4)= (1.-xi(ixi))/4.
+ 2188 c initilize the jacobian matrix
+ 2189      do 80 i=1,2
+ 2190      do 90 j=1,2
+ 2191      vjn(i,j)=0.
+ 2192  90   continue
+ 2193  80   continue
+ 2194 c define jacobian components
+ 2195      do 100 nn=1,4
+ 2196 c jacobian of usual shape functions
+ 2197      vjn(1,1)=vjn(1,1)+derin(1,nn)*x(nn)
+ 2198      vjn(1,2)=vjn(1,2)+derin(1,nn)*y(nn)
+ 2199      vjn(2,1)=vjn(2,1)+derin(2,nn)*x(nn)
+ 2200      vjn(2,2)=vjn(2,2)+derin(2,nn)*y(nn)
+ 2201  100  continue
+ 2202 c calculate the jacobian
+ 2203       vjacon=vjn(1,1)*vjn(2,2)-vjn(1,2)*vjn(2,1)
+ 2204 c upwind shape functions and usual shape function
+ 2205       dn1x= (derin(1,1)*vjn(2,2)-derin(2,1)*vjn(1,2))/vjacon
+ 2206       dn2x= (derin(1,2)*vjn(2,2)-derin(2,2)*vjn(1,2))/vjacon
+ 2207       dn3x= (derin(1,3)*vjn(2,2)-derin(2,3)*vjn(1,2))/vjacon
+ 2208       dn4x= (derin(1,4)*vjn(2,2)-derin(2,4)*vjn(1,2))/vjacon
+ 2209       dn1y=(-derin(1,1)*vjn(2,1)+derin(2,1)*vjn(1,1))/vjacon
+ 2210       dn2y=(-derin(1,2)*vjn(2,1)+derin(2,2)*vjn(1,1))/vjacon
+ 2211       dn3y=(-derin(1,3)*vjn(2,1)+derin(2,3)*vjn(1,1))/vjacon
+ 2212       dn4y=(-derin(1,4)*vjn(2,1)+derin(2,4)*vjn(1,1))/vjacon
+ 2213 c define the matrix b
+ 2214       b(1,1)=dn1x
+ 2215       b(1,3)=dn2x
+ 2216       b(1,5)=dn3x
+ 2217       b(1,7)=dn4x
+ 2218 
+ 2219       b(2,2)=dn1y
+ 2220       b(2,4)=dn2y
+ 2221       b(2,6)=dn3y
+ 2222       b(2,8)=dn4y
+ 2223 
+ 2224       b(3,1)=dn1y
+ 2225       b(3,2)=dn1x
+ 2226       b(3,3)=dn2y
+ 2227       b(3,4)=dn2x
+ 2228       b(3,5)=dn3y
+ 2229       b(3,6)=dn3x
+ 2230       b(3,7)=dn4y
+ 2231       b(3,8)=dn4x
+ 2232 c accumulate the submatrix
+ 2233       do 200 i=1,8
+ 2234       do 210 k=1,3
+ 2235       do 220 l=1,3
+ 2236       do 230 j=1,8
+ 2237 c formulate the submatrix associated with displacement increment
+ 2238 c 8 x 8
+ 2239       sk(i,j)=sk(i,j)+b(k,i)*emode(k,l)*b(l,j)*vjacon
+ 2240  230  continue
+ 2241 c formulate the submatrix associated with viscoplastic strains
+ 2242 c 8 x 1
+ 2243       skvp(i)=skvp(i)+b(k,i)*pemode(k,l)*dstrnp(l,kk)*vjacon
+ 2244  220  continue
+ 2245  210  continue
+ 2246 c formulate the submatrix associated with dilational inelastic strain
+ 2247 c 8 x 1 = (8 x 1 ) x (1 x 1)
+ 2248       skdi(i)=skdi(i)+(b(1,i)+b(2,i))*
+ 2249      .           (pemode(1,1)+pemode(1,2))*(dthstn+depsph)*vjacon
+ 2250  200  continue
+ 2251  70   continue
+ 2252  60   continue
+ 2253       return
+ 2254       end
+ 2255 
+ 2256 
+ 2257 
+ 2258       subroutine formf(niterate)
+ 2259       implicit double precision (a-h,o-z)
+ 2260       parameter(nmax=225,nemax=196,nbmax=60)
+ 2261       character*40 fbc(2*nmax)
+ 2262       character*4 bcq(nbmax)
+ 2263       common/f_boundary/fbc,fvalue(2*nmax)
+ 2264       common/matrix/sf1(2*nmax,2*nmax),sf3(2*nmax)
+ 2265       common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 2266       common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+ 2267       common/volume/sfrac(nmax),ffrac(nmax),sdensity(nmax),fdensity(nmax)
+ 2268       common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+ 2269      .            dtheta(nmax),ptk3(nmax),tk3(nmax)
+ 2270       common/t_boundary/bcq,itbd(nbmax,2),valueq(nbmax,2),ielt(nbmax),
+ 2271      .            valuet(nbmax)
+ 2272       common/fluid/fv(2*nmax),cfk(2*nmax),pfk(2*nmax)
+ 2273       common/solid/su(2*nmax),du(2*nmax),psu(2*nmax)
+ 2274       common/f_link/svx(4),svy(4),fvx(4),fvy(4),fin1(8,8),fin2(8),
+ 2275      .            fk(8,8),fk1(8,8),fk2(8,8),fk3(8),fk4(8),fsource(8)
+ 2276       common/ftension/ften(2)
+ 2277 c initialize the matrix
+ 2278       do 10 j=1,2*nnode
+ 2279       do 20 i=1,2*nnode
+ 2280       sf1(i,j)=0.
+ 2281  20   continue
+ 2282       sf3(j)=0.
+ 2283 c replace the previous value and initialize
+ 2284       pfk(j)=cfk(j)
+ 2285       cfk(j)=0.
+ 2286  10   continue
+ 2287 c calculating the matrics components
+ 2288       do 50 ne=1,nelem
+ 2289       ip1=iel(ne,1)
+ 2290       ip2=iel(ne,2)
+ 2291       ip3=iel(ne,3)
+ 2292       ip4=iel(ne,4)
+ 2293 c raplce the global fluid velocity to local element
+ 2294       fvx(1)=fv(2*ip1-1)
+ 2295       fvy(1)=fv(2*ip1  )
+ 2296       fvx(2)=fv(2*ip2-1)
+ 2297       fvy(2)=fv(2*ip2  )
+ 2298       fvx(3)=fv(2*ip3-1)
+ 2299       fvy(3)=fv(2*ip3  )
+ 2300       fvx(4)=fv(2*ip4-1)
+ 2301       fvy(4)=fv(2*ip4  )
+ 2302 c determine the real incremental solid velocity
+ 2303       svx(1)=du(2*ip1-1)/dtime
+ 2304       svy(1)=du(2*ip1  )/dtime
+ 2305       svx(2)=du(2*ip2-1)/dtime
+ 2306       svy(2)=du(2*ip2  )/dtime
+ 2307       svx(3)=du(2*ip3-1)/dtime
+ 2308       svy(3)=du(2*ip3  )/dtime
+ 2309       svx(4)=du(2*ip4-1)/dtime
+ 2310       svy(4)=du(2*ip4  )/dtime
+ 2311       call fshape(xcod(ip1),ycod(ip1),xcod(ip2),ycod(ip2),
+ 2312      .            xcod(ip3),ycod(ip3),xcod(ip4),ycod(ip4),
+ 2313      .           theta(ip1), theta(ip2), theta(ip3), theta(ip4),
+ 2314      .          dtheta(ip1),dtheta(ip2),dtheta(ip3),dtheta(ip4),
+ 2315      .  fdensity(ip1),fdensity(ip2),fdensity(ip3),fdensity(ip4),
+ 2316      .  ffrac(ip1),ffrac(ip2),ffrac(ip3),ffrac(ip4))
+ 2317 c accumulate the submatrics
+ 2318       do 60 i=1,4
+ 2319       ip=iel(ne,i)
+ 2320       do 70 j=1,4
+ 2321       jp=iel(ne,j)
+ 2322 c the matrix associated with acceleration term
+ 2323 c the matrix associated with convective term and stiffness
+ 2324       sf1(2*ip-1,2*jp-1)=sf1(2*ip-1,2*jp-1)+
+ 2325      .      fk(2*i-1,2*j-1)*dtime
+ 2326      .+(beta*fk1(2*i-1,2*j-1)+(1.-beta)*fk2(2*i-1,2*j-1))*dtime
+ 2327      .    +fin1(2*i-1,2*j-1)
+ 2328 
+ 2329       sf1(2*ip-1,2*jp  )=sf1(2*ip-1,2*jp  )+
+ 2330      .      fk(2*i-1,2*j  )*dtime
+ 2331      .+(beta*fk1(2*i-1,2*j  )+(1.-beta)*fk2(2*i-1,2*j  ))*dtime
+ 2332      .    +fin1(2*i-1,2*j  )
+ 2333 
+ 2334       sf1(2*ip  ,2*jp-1)=sf1(2*ip  ,2*jp-1)+
+ 2335      .      fk(2*i  ,2*j-1)*dtime
+ 2336      .+(beta*fk1(2*i  ,2*j-1)+(1.-beta)*fk2(2*i  ,2*j-1))*dtime
+ 2337      .    +fin1(2*i  ,2*j-1)
+ 2338 
+ 2339       sf1(2*ip  ,2*jp  )=sf1(2*ip  ,2*jp  )+
+ 2340      .      fk(2*i  ,2*j  )*dtime
+ 2341      .+(beta*fk1(2*i  ,2*j  )+(1.-beta)*fk2(2*i  ,2*j  ))*dtime
+ 2342      .    +fin1(2*i  ,2*j  )
+ 2343 
+ 2344 c the matrix associated with convective term and stiffness
+ 2345  70   continue
+ 2346       sf3(2*ip-1)=sf3(2*ip-1)
+ 2347      .                  +fin2(2*i-1)
+ 2348      .          -(1.-beta)*fk3(2*i-1)*dtime
+ 2349       sf3(2*ip  )=sf3(2*ip  )
+ 2350      .                  +fin2(2*i  )
+ 2351      .          -(1.-beta)*fk3(2*i  )*dtime
+ 2352 c body force term
+ 2353       cfk(2*ip-1)=cfk(2*ip-1)+fsource(2*i-1)
+ 2354       cfk(2*ip  )=cfk(2*ip  )+fsource(2*i  )
+ 2355  60   continue
+ 2356  50   continue
+ 2357 c adding the fluid surface tension term
+ 2358       do 300 nb=1,nbcq
+ 2359       if(bcq(nb).eq.'weld')then
+ 2360       call ftension(xcod(itbd(nb,1)),ycod(itbd(nb,1)),
+ 2361      .            xcod(itbd(nb,2)),ycod(itbd(nb,2)),
+ 2362      .          theta(itbd(nb,1)),theta(itbd(nb,2)),
+ 2363      .          ffrac(itbd(nb,1)),ffrac(itbd(nb,2)))
+ 2364 c only x component has such surface tension
+ 2365 c store the current boundary value
+ 2366       cfk(2*itbd(nb,1)-1)=cfk(2*itbd(nb,1)-1)+ften(1)
+ 2367       cfk(2*itbd(nb,2)-1)=cfk(2*itbd(nb,2)-1)+ften(2)
+ 2368       end if
+ 2369  300  continue
+ 2370 c using general implicit method
+ 2371       do 200 i=1,2*nnode
+ 2372       sf3(i)=sf3(i)
+ 2373      .+cfk(i)*dtime
+ 2374      .+(beta*cfk(i)+(1.-beta)*pfk(i))*dtime
+ 2375  200  continue
+ 2376 c add boundary condition and arrange the system equation
+ 2377       do 100 i=1,nnode
+ 2378 c x displacement prescribed
+ 2379       if(fbc(2*i-1).eq.'x fluid velocity prescribed')then
+ 2380       do 120 j=1,2*nnode
+ 2381       sf3(j)=sf3(j)-sf1(j,2*i-1)*fvalue(2*i-1)*ffrac(i)
+ 2382       sf1(2*i-1,j)=0.
+ 2383       sf1(j,2*i-1)=0.
+ 2384  120  continue
+ 2385       sf1(2*i-1,2*i-1)=1.
+ 2386       sf3(2*i-1)=fvalue(2*i-1)*ffrac(i)
+ 2387       end if
+ 2388 c y displacement prescribed
+ 2389       if(fbc(2*i).eq.'y fluid velocity prescribed')then
+ 2390       do 130 j=1,2*nnode
+ 2391       sf3(j)=sf3(j)-sf1(j,2*i  )*fvalue(2*i  )*ffrac(i)
+ 2392       sf1(2*i  ,j)=0.
+ 2393       sf1(j,2*i  )=0.
+ 2394  130  continue
+ 2395       sf1(2*i  ,2*i  )=1.
+ 2396       sf3(2*i  )=fvalue(2*i  )*ffrac(i)
+ 2397       end if
+ 2398 c x force prescribed
+ 2399       if(fbc(2*i-1).eq.'x fluid force prescribed')
+ 2400      .sf3(2*i-1)=sf3(2*i-1)+fvalue(2*i-1)*ffrac(i)
+ 2401 c y force prescribed
+ 2402       if(fbc(2*i  ).eq.'y fluid force prescribed')
+ 2403      .sf3(2*i  )=sf3(2*i  )+fvalue(2*i  )*ffrac(i)
+ 2404  100  continue
+ 2405       return
+ 2406       end
+ 2407 
+ 2408 
+ 2409       subroutine fshape(x1,y1,x2,y2,x3,y3,x4,y4,th1,th2,th3,th4,
+ 2410      .            dth1,dth2,dth3,dth4,
+ 2411      .  fdensity1,fdensity2,fdensity3,fdensity4,
+ 2412      .  f1,f2,f3,f4)
+ 2413       implicit double precision (a-h,o-z)
+ 2414       dimension x(4),y(4),xi(0:2),eta(0:2),shapn(4),vjn(2,2),b(3,8),
+ 2415      .        derin(2,4),sn(2,8),fmat1(2,2),fmat2(2,8),fmat4(2),
+ 2416      .        fstrain(3),fstress(3),theta(4),fden(4),ptheta(4),frac(4)
+ 2417       common/f_link/svx(4),svy(4),fvx(4),fvy(4),fin1(8,8),fin2(8),
+ 2418      .            fk(8,8),fk1(8,8),fk2(8,8),fk3(8),fk4(8),fsource(8)
+ 2419       common/fconst/fmode(3,3),viscos,dlambda
+ 2420       data xi   / 0.,-0.57735026,0.57735026/
+ 2421       data eta  / 0.,-0.57735026,0.57735026/
+ 2422       do 10 j=1,8
+ 2423       do 20 i=1,8
+ 2424       fk(i,j)=0.
+ 2425       fk1(i,j)=0.
+ 2426       fk2(i,j)=0.
+ 2427       fin1(i,j)=0.
+ 2428  20   continue
+ 2429       fin2(j)=0.
+ 2430       fk3(j)=0.
+ 2431       fk4(j)=0.
+ 2432       fsource(j)=0.
+ 2433       do 30 k=1,3
+ 2434       b(k,j)=0.
+ 2435  30   continue
+ 2436  10   continue
+ 2437 c store the coordinate in the local array
+ 2438       x(1)=x1
+ 2439       y(1)=y1
+ 2440       x(2)=x2
+ 2441       y(2)=y2
+ 2442       x(3)=x3
+ 2443       y(3)=y3
+ 2444       x(4)=x4
+ 2445       y(4)=y4
+ 2446       theta(1)=th1
+ 2447       theta(2)=th2
+ 2448       theta(3)=th3
+ 2449       theta(4)=th4
+ 2450       ptheta(1)=th1-dth1
+ 2451       ptheta(2)=th2-dth2
+ 2452       ptheta(3)=th3-dth3
+ 2453       ptheta(4)=th4-dth4
+ 2454       fden(1)=fdensity1
+ 2455       fden(2)=fdensity2
+ 2456       fden(3)=fdensity3
+ 2457       fden(4)=fdensity4
+ 2458       frac(1)=f1
+ 2459       frac(2)=f2
+ 2460       frac(3)=f3
+ 2461       frac(4)=f4
+ 2462 c determine the pressure terms
+ 2463       call pressure(x,y,ptheta)
+ 2464 c summing up gaussian integratin points
+ 2465       do 60 ixi=1,2
+ 2466       do 70 ieta=1,2
+ 2467 c define the order of the internal point
+ 2468       if(ixi.eq.1.and.ieta.eq.1)kk=1
+ 2469       if(ixi.eq.2.and.ieta.eq.1)kk=2
+ 2470       if(ixi.eq.2.and.ieta.eq.2)kk=3
+ 2471       if(ixi.eq.1.and.ieta.eq.2)kk=4
+ 2472 c define the shape function in an usual way
+ 2473       shapn(1)=(1.-xi(ixi))*(1.-eta(ieta))/4.
+ 2474       shapn(2)=(1.+xi(ixi))*(1.-eta(ieta))/4.
+ 2475       shapn(3)=(1.+xi(ixi))*(1.+eta(ieta))/4.
+ 2476       shapn(4)=(1.-xi(ixi))*(1.+eta(ieta))/4.
+ 2477       thetaint=0.
+ 2478       fdensity=0.
+ 2479       fu=0.
+ 2480       fv=0.
+ 2481       su=0.
+ 2482       sv=0.
+ 2483       fraction=0.
+ 2484       do 40 ie=1,4
+ 2485 c interpolating the temperature according to the nodal temperature
+ 2486       thetaint=thetaint+theta(ie)*shapn(ie)
+ 2487       fdensity=fdensity+fden(ie)*shapn(ie)
+ 2488 c volume fraction
+ 2489       fraction=fraction+frac(ie)*shapn(ie)
+ 2490 c calculating fluid velocity
+ 2491       fu=fu+fvx(ie)*shapn(ie)
+ 2492       fv=fv+fvy(ie)*shapn(ie)
+ 2493 c calculating the solid velocity at integrating point
+ 2494       su=su+svx(ie)*shapn(ie)
+ 2495       sv=sv+svy(ie)*shapn(ie)
+ 2496  40   continue
+ 2497 c use partial solid velocity as a moving mesh
+ 2498       su=(1.-fraction)*su
+ 2499       sv=(1.-fraction)*sv
+ 2500 c the derivatives using usual shape functions  n
+ 2501       derin(1,1)=-(1.-eta(ieta))/4.
+ 2502       derin(1,2)= (1.-eta(ieta))/4.
+ 2503       derin(1,3)= (1.+eta(ieta))/4.
+ 2504       derin(1,4)=-(1.+eta(ieta))/4.
+ 2505 
+ 2506       derin(2,1)=-(1.-xi(ixi))/4.
+ 2507       derin(2,2)=-(1.+xi(ixi))/4.
+ 2508       derin(2,3)= (1.+xi(ixi))/4.
+ 2509       derin(2,4)= (1.-xi(ixi))/4.
+ 2510 c initilize the jacobian matrix
+ 2511       do 80 i=1,2
+ 2512       do 90 j=1,2
+ 2513       vjn(i,j)=0.
+ 2514  90   continue
+ 2515  80   continue
+ 2516 c define jacobian components
+ 2517       do 100 nn=1,4
+ 2518 c jacobian of usual shape functions
+ 2519       vjn(1,1)=vjn(1,1)+derin(1,nn)*x(nn)
+ 2520       vjn(1,2)=vjn(1,2)+derin(1,nn)*y(nn)
+ 2521       vjn(2,1)=vjn(2,1)+derin(2,nn)*x(nn)
+ 2522       vjn(2,2)=vjn(2,2)+derin(2,nn)*y(nn)
+ 2523  100  continue
+ 2524 c calculate the jacobian
+ 2525       vjacon=vjn(1,1)*vjn(2,2)-vjn(1,2)*vjn(2,1)
+ 2526 c upwind shape functions and usual shape function
+ 2527       dn1x= (derin(1,1)*vjn(2,2)-derin(2,1)*vjn(1,2))/vjacon
+ 2528       dn2x= (derin(1,2)*vjn(2,2)-derin(2,2)*vjn(1,2))/vjacon
+ 2529       dn3x= (derin(1,3)*vjn(2,2)-derin(2,3)*vjn(1,2))/vjacon
+ 2530       dn4x= (derin(1,4)*vjn(2,2)-derin(2,4)*vjn(1,2))/vjacon
+ 2531       dn1y=(-derin(1,1)*vjn(2,1)+derin(2,1)*vjn(1,1))/vjacon
+ 2532       dn2y=(-derin(1,2)*vjn(2,1)+derin(2,2)*vjn(1,1))/vjacon
+ 2533       dn3y=(-derin(1,3)*vjn(2,1)+derin(2,3)*vjn(1,1))/vjacon
+ 2534       dn4y=(-derin(1,4)*vjn(2,1)+derin(2,4)*vjn(1,1))/vjacon
+ 2535 c define the matrix b
+ 2536       b(1,1)=dn1x
+ 2537       b(1,3)=dn2x
+ 2538       b(1,5)=dn3x
+ 2539       b(1,7)=dn4x
+ 2540 
+ 2541       b(2,2)=dn1y
+ 2542       b(2,4)=dn2y
+ 2543       b(2,6)=dn3y
+ 2544       b(2,8)=dn4y
+ 2545 
+ 2546       b(3,1)=dn1y
+ 2547       b(3,2)=dn1x
+ 2548       b(3,3)=dn2y
+ 2549       b(3,4)=dn2x
+ 2550       b(3,5)=dn3y
+ 2551       b(3,6)=dn3x
+ 2552       b(3,7)=dn4y
+ 2553       b(3,8)=dn4x
+ 2554 c define the matrix sn
+ 2555       sn(1,1)=shapn(1)
+ 2556       sn(1,3)=shapn(2)
+ 2557       sn(1,5)=shapn(3)
+ 2558       sn(1,7)=shapn(4)
+ 2559       sn(2,2)=shapn(1)
+ 2560       sn(2,4)=shapn(2)
+ 2561       sn(2,6)=shapn(3)
+ 2562       sn(2,8)=shapn(4)
+ 2563 c define the matrix fmat1 on page 6 (2 x 2)
+ 2564       fmat1(1,1)=(dn1x*fvx(1)+dn2x*fvx(2)+dn3x*fvx(3)+dn4x*fvx(4))
+ 2565       fmat1(1,2)=(dn1y*fvx(1)+dn2y*fvx(2)+dn3y*fvx(3)+dn4y*fvx(4))
+ 2566       fmat1(2,1)=(dn1x*fvy(1)+dn2x*fvy(2)+dn3x*fvy(3)+dn4x*fvy(4))
+ 2567       fmat1(2,2)=(dn1y*fvy(1)+dn2y*fvy(2)+dn3y*fvy(3)+dn4y*fvy(4))
+ 2568 c determine the matrix fmat4 vx component
+ 2569       fmat4(1)=
+ 2570      .    ((fu-su)*(dn1x*fvx(1)+dn2x*fvx(2)+
+ 2571      .              dn3x*fvx(3)+dn4x*fvx(4))+
+ 2572      .     (fv-sv)*(dn1y*fvx(1)+dn2y*fvx(2)+
+ 2573      .              dn3y*fvx(3)+dn4y*fvx(4)))
+ 2574 c determine the matrix fmat4 vy component
+ 2575       fmat4(2)=
+ 2576      .    ((fu-su)*(dn1x*fvy(1)+dn2x*fvy(2)+
+ 2577      .              dn3x*fvy(3)+dn4x*fvy(4))+
+ 2578      .     (fv-sv)*(dn1y*fvy(1)+dn2y*fvy(2)+
+ 2579      .              dn3y*fvy(3)+dn4y*fvy(4)))
+ 2580 c define the matrix fmat2 on page 8 (2 x 8)
+ 2581       fmat2(1,1)=(fu-su)*dn1x+(fv-sv)*dn1y
+ 2582       fmat2(1,3)=(fu-su)*dn2x+(fv-sv)*dn2y
+ 2583       fmat2(1,5)=(fu-su)*dn3x+(fv-sv)*dn3y
+ 2584       fmat2(1,7)=(fu-su)*dn4x+(fv-sv)*dn4y
+ 2585       fmat2(2,2)=fmat2(1,1)
+ 2586       fmat2(2,4)=fmat2(1,3)
+ 2587       fmat2(2,6)=fmat2(1,5)
+ 2588       fmat2(2,8)=fmat2(1,7)
+ 2589 c determine the strain using previous velocity v^n
+ 2590 c (using previous modulus)
+ 2591       fstrain(1)=dn1x*fvx(1)+dn2x*fvx(2)+
+ 2592      .           dn3x*fvx(3)+dn4x*fvx(4)
+ 2593       fstrain(2)=dn1y*fvy(1)+dn2y*fvy(2)+
+ 2594      .           dn3y*fvy(3)+dn4y*fvy(4)
+ 2595       fstrain(3)=dn1y*fvx(1)+dn2y*fvx(2)+
+ 2596      .           dn3y*fvx(3)+dn4y*fvx(4)+
+ 2597      .           dn1x*fvy(1)+dn2x*fvy(2)+
+ 2598      .           dn3x*fvy(3)+dn4x*fvy(4)
+ 2599       fstress(1)=2.*viscos*fstrain(1)
+ 2600       fstress(2)=2.*viscos*fstrain(2)
+ 2601       fstress(3)=  viscos*fstrain(3)
+ 2602 c refresh the modulus
+ 2603       call fmodulus(thetaint)
+ 2604 c body force term
+ 2605       do 500 i=1,4
+ 2606       fsource(2*i)=fsource(2*i)-sn(2,2*i)*fdensity*9.81
+ 2607  500  continue
+ 2608 c accumulate the submatrix
+ 2609       do 200 i=1,8
+ 2610 c inertia term on the right hand side
+ 2611       fin2(i)=fin2(i)+fdensity*(sn(1,i)*fu+sn(2,i)*fv)*vjacon
+ 2612       do 210 j=1,8
+ 2613       do 220 k=1,3
+ 2614       do 230 l=1,3
+ 2615 c formulate the submatrix associated with displacement increment
+ 2616 c 8 x 8
+ 2617       fk(i,j)=fk(i,j)+b(k,i)*fmode(k,l)*b(l,j)*vjacon
+ 2618  230  continue
+ 2619  220  continue
+ 2620       do 240 k=1,2
+ 2621 c inertia term on left hand side
+ 2622       fin1(i,j)=fin1(i,j)+fdensity*sn(k,i)*sn(k,j)*vjacon
+ 2623       do 250 l=1,2
+ 2624       fk1(i,j)=fk1(i,j)+fdensity*sn(k,i)*fmat1(k,l)*sn(l,j)*vjacon
+ 2625  250  continue
+ 2626       fk2(i,j)=fk2(i,j)+fdensity*sn(k,i)*fmat2(k,j)*vjacon
+ 2627  240  continue
+ 2628  210  continue
+ 2629 
+ 2630       do 260 k=1,3
+ 2631       fk3(i)=fk3(i)+b(k,i)*fstress(k)*vjacon
+ 2632  260  continue
+ 2633 c     do 270 k=1,2
+ 2634 c     fk4(i)=fk4(i)+fdensity*sn(k,i)*fmat4(k)*vjacon
+ 2635 c 270  continue
+ 2636 
+ 2637  200  continue
+ 2638  70   continue
+ 2639  60   continue
+ 2640       return
+ 2641       end
+ 2642 
+ 2643 
+ 2644       subroutine pressure(x,y,theta)
+ 2645       implicit double precision (a-h,o-z)
+ 2646       dimension x(4),y(4),derin(2,4),b(3,8),pmode(3,3),vjn(2,2),theta(4),
+ 2647      .      u(8)
+ 2648       common/f_link/svx(4),svy(4),fvx(4),fvy(4),fin1(8,8),fin2(8),
+ 2649      .            fk(8,8),fk1(8,8),fk2(8,8),fk3(8),fk4(8),fsource(8)
+ 2650       common/fconst/fmode(3,3),viscos,dlambda
+ 2651       strainxx=0.
+ 2652       strainyy=0.
+ 2653       thetaint=0.25*(theta(1)+theta(2)+theta(3)+theta(4))
+ 2654       call fmodulus(thetaint)
+ 2655       u(1)=fvx(1)
+ 2656       u(2)=fvy(1)
+ 2657       u(3)=fvx(2)
+ 2658       u(4)=fvy(2)
+ 2659       u(5)=fvx(3)
+ 2660       u(6)=fvy(3)
+ 2661       u(7)=fvx(4)
+ 2662       u(8)=fvy(4)
+ 2663       pmode(1,1)=dlambda
+ 2664       pmode(1,2)=dlambda
+ 2665       pmode(1,3)=0.
+ 2666       pmode(2,1)=dlambda
+ 2667       pmode(2,2)=dlambda
+ 2668       pmode(2,3)=0.
+ 2669       pmode(3,1)=0.
+ 2670       pmode(3,2)=0.
+ 2671       pmode(3,3)=0.
+ 2672 c the derivatives using usual shape functions  n
+ 2673       derin(1,1)=-0.25
+ 2674       derin(1,2)= 0.25
+ 2675       derin(1,3)= 0.25
+ 2676       derin(1,4)=-0.25
+ 2677 
+ 2678       derin(2,1)=-0.25
+ 2679       derin(2,2)=-0.25
+ 2680       derin(2,3)= 0.25
+ 2681       derin(2,4)= 0.25
+ 2682 c initilize the jacobian matrix
+ 2683       do 81 i=1,2
+ 2684       do 91 j=1,2
+ 2685       vjn(i,j)=0.
+ 2686  91   continue
+ 2687  81   continue
+ 2688 c define jacobian components
+ 2689       do 101 nn=1,4
+ 2690 c jacobian of usual shape functions
+ 2691       vjn(1,1)=vjn(1,1)+derin(1,nn)*x(nn)
+ 2692       vjn(1,2)=vjn(1,2)+derin(1,nn)*y(nn)
+ 2693       vjn(2,1)=vjn(2,1)+derin(2,nn)*x(nn)
+ 2694       vjn(2,2)=vjn(2,2)+derin(2,nn)*y(nn)
+ 2695  101  continue
+ 2696 c calculate the jacobian $ bold j$
+ 2697       vjacon=vjn(1,1)*vjn(2,2)-vjn(1,2)*vjn(2,1)
+ 2698 c derivatives
+ 2699       dn1x= (derin(1,1)*vjn(2,2)-derin(2,1)*vjn(1,2))/vjacon
+ 2700       dn2x= (derin(1,2)*vjn(2,2)-derin(2,2)*vjn(1,2))/vjacon
+ 2701       dn3x= (derin(1,3)*vjn(2,2)-derin(2,3)*vjn(1,2))/vjacon
+ 2702       dn4x= (derin(1,4)*vjn(2,2)-derin(2,4)*vjn(1,2))/vjacon
+ 2703       dn1y=(-derin(1,1)*vjn(2,1)+derin(2,1)*vjn(1,1))/vjacon
+ 2704       dn2y=(-derin(1,2)*vjn(2,1)+derin(2,2)*vjn(1,1))/vjacon
+ 2705       dn3y=(-derin(1,3)*vjn(2,1)+derin(2,3)*vjn(1,1))/vjacon
+ 2706       dn4y=(-derin(1,4)*vjn(2,1)+derin(2,4)*vjn(1,1))/vjacon
+ 2707 c define the matrix b
+ 2708       b(1,1)=dn1x
+ 2709       b(1,3)=dn2x
+ 2710       b(1,5)=dn3x
+ 2711       b(1,7)=dn4x
+ 2712 
+ 2713       b(2,2)=dn1y
+ 2714       b(2,4)=dn2y
+ 2715       b(2,6)=dn3y
+ 2716       b(2,8)=dn4y
+ 2717 
+ 2718       b(3,1)=dn1y
+ 2719       b(3,2)=dn1x
+ 2720       b(3,3)=dn2y
+ 2721       b(3,4)=dn2x
+ 2722       b(3,5)=dn3y
+ 2723       b(3,6)=dn3x
+ 2724       b(3,7)=dn4y
+ 2725       b(3,8)=dn4x
+ 2726 c accumulate the submatrix
+ 2727       do 200 i=1,8
+ 2728       do 210 j=1,8
+ 2729       do 220 k=1,3
+ 2730       do 230 l=1,3
+ 2731 c formulate the submatrix associated with displacement increment
+ 2732 c 8 x 8
+ 2733       fk(i,j)=fk(i,j)+b(k,i)*pmode(k,l)*b(l,j)*vjacon
+ 2734  230  continue
+ 2735  220  continue
+ 2736  210  continue
+ 2737       strainxx=strainxx+b(1,i)*u(i)
+ 2738       strainyy=strainyy+b(2,i)*u(i)
+ 2739  200  continue
+ 2740 c previous pressure formulation
+ 2741       p=-dlambda*(strainxx+strainyy)*vjacon
+ 2742       do 240 i=1,8
+ 2743       fk3(i)=fk3(i)+(b(1,i)+b(2,i))*p
+ 2744  240  continue
+ 2745       return
+ 2746       end
+ 2747 
+ 2748 
+ 2749       subroutine ftension(x1,y1,x2,y2,t1,t2,f1,f2)
+ 2750       implicit double precision (a-h,o-z)
+ 2751       dimension xi(0:2),shapn(2)
+ 2752       common/ftension/ften(2)
+ 2753 c surface tension coefficient kg/(sec^2 K)  (pa/s)
+ 2754       data cften/-0.49e-03/
+ 2755       data xi/ 0.,-0.57735026,0.57735026/
+ 2756       ften(1)=0.
+ 2757       ften(2)=0.
+ 2758       slope=(t2-t1)/(x2-x1)
+ 2759       vjacon=abs(x1-x2)/2.
+ 2760       const=slope*cften*vjacon
+ 2761 c     const=(t1+t2)/2.*vjacon
+ 2762       do 10 ixi=1,2
+ 2763       shapn(1)=0.5*(1.-xi(ixi))
+ 2764       shapn(2)=0.5*(1.+xi(ixi))
+ 2765       ften(1)=ften(1)+shapn(1)*const
+ 2766       ften(2)=ften(2)+shapn(2)*const
+ 2767  10   continue
+ 2768       return
+ 2769       end
+ 2770 
+ 2771 
+ 2772 
+ 2773       subroutine fmodulus(theta0)
+ 2774       implicit double precision (a-h,o-z)
+ 2775       character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 2776      .         nvid,pnvid,cname,epcase
+ 2777       common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 2778      .         nvid,pnvid,cname,epcase
+ 2779       common/t/ne,inode,stemp,ftemp
+ 2780       common/fconst/fmode(3,3),viscos,dlambda
+ 2781 c unit (pa )
+ 2782       stemp0=stemp
+ 2783       theta=theta0-273.
+ 2784       viscos0=0.3699e-03
+ 2785       dlambda=1.0000000000e10
+ 2786       viscos=viscos0*exp(41.4e03/(8.3144*(theta)))
+ 2787       if(matpath.eq.'constant')viscos=viscos0
+ 2788       if(theta.le.stemp0)viscos=0.66666e10
+ 2789       fmode(1,1)=2.*viscos
+ 2790       fmode(1,2)=0.
+ 2791       fmode(2,1)=0.
+ 2792       fmode(2,2)=2.*viscos
+ 2793       fmode(3,3)=viscos
+ 2794       return
+ 2795       end
+ 2796 
+ 2797 
+ 2798       subroutine sreform
+ 2799       implicit double precision (a-h,o-z)
+ 2800       parameter(nmax=225,nemax=196,nbmax=60)
+ 2801       character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 2802      .         nvid,pnvid,cname,epcase
+ 2803       common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 2804      .         nvid,pnvid,cname,epcase
+ 2805       common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+ 2806       common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 2807       common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+ 2808      .            dtheta(nmax),ptk3(nmax),tk3(nmax)
+ 2809       common/phase/strnph(nmax),pstrnph(nmax),dstrnph(nmax),dvf(nmax),
+ 2810      .         va(nmax),vb(nmax),vf(nmax),vp(nmax),vm(nmax),tmax(nmax)
+ 2811       common/sconst/emode(3,3),rmu,rlambda,e,poisson,bulk,expcof
+ 2812       common/solid/su(2*nmax),du(2*nmax),psu(2*nmax)
+ 2813       common/volume/sfrac(nmax),ffrac(nmax),sdensity(nmax),fdensity(nmax)
+ 2814       common/s_stress/ssigmxx(nemax,4),ssigmyy(nemax,4),
+ 2815      .            ssigmxy(nemax,4),ssigmzz(nemax,4)
+ 2816       common/s_strain/dstrnxx(nemax,4),dstrnyy(nemax,4),
+ 2817      .            dstrnxy(nemax,4),dstrnzz(nemax,4),
+ 2818      .            dstrnexx(nemax,4),dstrneyy(nemax,4),
+ 2819      .            dstrnexy(nemax,4),dstrnezz(nemax,4),
+ 2820      .            dstrnpxx(nemax,4),dstrnpyy(nemax,4),
+ 2821      .            dstrnpxy(nemax,4),dstrnpzz(nemax,4),pwork(nemax,4)
+ 2822       common/tstrain/tstrnexx(nemax,4),tstrneyy(nemax,4),
+ 2823      .            tstrnexy(nemax,4),tstrnezz(nemax,4),
+ 2824      .            tstrnpxx(nemax,4),tstrnpyy(nemax,4),
+ 2825      .            tstrnpxy(nemax,4),tstrnpzz(nemax,4),
+ 2826      .            tstrnxx(nemax,4),tstrnyy(nemax,4),
+ 2827      .            tstrnxy(nemax,4),
+ 2828      .            p_zone(nemax,4)
+ 2829       common/back/omegaxx(nemax,4),omegayy(nemax,4),
+ 2830      .            omegaxy(nemax,4),omegazz(nemax,4)
+ 2831       common/t/ne,inode,stemp,ftemp
+ 2832       expcof=1.17e-05
+ 2833 c calculate the incremental total strains for every element
+ 2834       do 40 ne=1,nelem
+ 2835 c calculating the parameters for every integrating point
+ 2836       do 50 inode=1,4
+ 2837       dstrnpxx(ne,inode)=0.
+ 2838       dstrnpyy(ne,inode)=0.
+ 2839       dstrnpxy(ne,inode)=0.
+ 2840       dstrnpzz(ne,inode)=0.
+ 2841       p_zone(ne,inode)=0.
+ 2842       devitxx=0.
+ 2843       devityy=0.
+ 2844       devitxy=0.
+ 2845       devitzz=0.
+ 2846 c interpolating the solid volume fraction
+ 2847       volumein=shape(inode,xcod(iel(ne,1)),ycod(iel(ne,1)),
+ 2848      .                 xcod(iel(ne,2)),ycod(iel(ne,2)),
+ 2849      .                 xcod(iel(ne,3)),ycod(iel(ne,3)),
+ 2850      .                 xcod(iel(ne,4)),ycod(iel(ne,4)),
+ 2851      .                 sfrac(iel(ne,1)),sfrac(iel(ne,2)),
+ 2852      .                 sfrac(iel(ne,3)),sfrac(iel(ne,4)))
+ 2853 c store previous total strain
+ 2854       pstrnxx=tstrnxx(ne,inode)
+ 2855       pstrnyy=tstrnyy(ne,inode)
+ 2856       pstrnxy=tstrnxy(ne,inode)
+ 2857       call evalue(inode,xcod(iel(ne,1)),ycod(iel(ne,1)),
+ 2858      .                 xcod(iel(ne,2)),ycod(iel(ne,2)),
+ 2859      .                 xcod(iel(ne,3)),ycod(iel(ne,3)),
+ 2860      .                 xcod(iel(ne,4)),ycod(iel(ne,4)),
+ 2861      .            su(2*iel(ne,1)-1),su(2*iel(ne,1)),
+ 2862      .            su(2*iel(ne,2)-1),su(2*iel(ne,2)),
+ 2863      .            su(2*iel(ne,3)-1),su(2*iel(ne,3)),
+ 2864      .            su(2*iel(ne,4)-1),su(2*iel(ne,4)),
+ 2865      .            tstrnxx(ne,inode),tstrnyy(ne,inode),
+ 2866      .            tstrnxy(ne,inode))
+ 2867 c calculating the parameters for every integrating point
+ 2868 c evaluate the incremental total strains on the integrating points
+ 2869 c everytime determine one point
+ 2870 c 4*ne-3 = xx component
+ 2871 c 4*ne-2 = yy component
+ 2872 c 4*ne-1 = xy component
+ 2873 c 4*ne   = zz component
+ 2874 c ordering the number of the component
+ 2875 c inode=four node no.
+ 2876 c
+ 2877 c  4-----3
+ 2878 c  |     |
+ 2879 c  |     |
+ 2880 c  1-----2
+ 2881 c
+ 2882 c calculating the temperature on the integrating point
+ 2883       thetaint=shape(inode,xcod(iel(ne,1)),ycod(iel(ne,1)),
+ 2884      .                 xcod(iel(ne,2)),ycod(iel(ne,2)),
+ 2885      .                 xcod(iel(ne,3)),ycod(iel(ne,3)),
+ 2886      .                 xcod(iel(ne,4)),ycod(iel(ne,4)),
+ 2887      .                 theta(iel(ne,1)),theta(iel(ne,2)),
+ 2888      .                 theta(iel(ne,3)),theta(iel(ne,4)))
+ 2889       dthetain=shape(inode,xcod(iel(ne,1)),ycod(iel(ne,1)),
+ 2890      .                 xcod(iel(ne,2)),ycod(iel(ne,2)),
+ 2891      .                 xcod(iel(ne,3)),ycod(iel(ne,3)),
+ 2892      .                 xcod(iel(ne,4)),ycod(iel(ne,4)),
+ 2893      .                 dtheta(iel(ne,1)),dtheta(iel(ne,2)),
+ 2894      .                 dtheta(iel(ne,3)),dtheta(iel(ne,4)))
+ 2895 c calculating the incremental thermal strains
+ 2896 c#######
+ 2897       dstrnth0=expcof*dthetain
+ 2898 c     dstrnth0=0.
+ 2899 c calculating the incremental phase transformation strains
+ 2900       if(cctpath.eq.'phase')then
+ 2901       dphase0=volumein*shape(inode,
+ 2902      .                 xcod(iel(ne,1)),ycod(iel(ne,1)),
+ 2903      .                 xcod(iel(ne,2)),ycod(iel(ne,2)),
+ 2904      .                 xcod(iel(ne,3)),ycod(iel(ne,3)),
+ 2905      .                 xcod(iel(ne,4)),ycod(iel(ne,4)),
+ 2906      .                 dstrnph(iel(ne,1)),dstrnph(iel(ne,2)),
+ 2907      .                 dstrnph(iel(ne,3)),dstrnph(iel(ne,4)))
+ 2908       end if
+ 2909       if(cctpath.eq.'no phase')then
+ 2910       dphase0=0
+ 2911       end if
+ 2912 c interpolating x and y
+ 2913 c check for inhomogeneous problem
+ 2914 c     xx=shape(inode,xcod(iel(ne,1)),ycod(iel(ne,1)),
+ 2915 c    .                 xcod(iel(ne,2)),ycod(iel(ne,2)),
+ 2916 c    .                 xcod(iel(ne,3)),ycod(iel(ne,3)),
+ 2917 c    .                 xcod(iel(ne,4)),ycod(iel(ne,4)),
+ 2918 c    .                 xcod(iel(ne,1)),xcod(iel(ne,2)),
+ 2919 c    .                 xcod(iel(ne,3)),xcod(iel(ne,4)))
+ 2920 c     yy=shape(inode,xcod(iel(ne,1)),ycod(iel(ne,1)),
+ 2921 c    .                 xcod(iel(ne,2)),ycod(iel(ne,2)),
+ 2922 c    .                 xcod(iel(ne,3)),ycod(iel(ne,3)),
+ 2923 c    .                 xcod(iel(ne,4)),ycod(iel(ne,4)),
+ 2924 c    .                 ycod(iel(ne,1)),ycod(iel(ne,2)),
+ 2925 c    .                 ycod(iel(ne,3)),ycod(iel(ne,4)))
+ 2926       call smodulus(thetaint,xx,yy)
+ 2927       if(pcase.eq.'plane strain')then
+ 2928       dstrnth=dstrnth0*(1.+poisson)
+ 2929       strnth=expcof*(thetaint-300.)*(1.+poisson)
+ 2930       dphase =dphase0*(1.+poisson)
+ 2931 c check for inhomogeneous problem
+ 2932 c 0.044*0.15=6.6e-03
+ 2933 c     r=sqrt(xx*xx+yy*yy)
+ 2934 c     if(r.le.1.e-02)then
+ 2935 c     dphase0=6.6e-03
+ 2936 c     dphase=dphase0*(1.+poisson)
+ 2937 c     end if
+ 2938       end if
+ 2939 c determine the total strain increments***************
+ 2940       dstrnxx(ne,inode)=tstrnxx(ne,inode)-pstrnxx
+ 2941       dstrnyy(ne,inode)=tstrnyy(ne,inode)-pstrnyy
+ 2942       dstrnxy(ne,inode)=tstrnxy(ne,inode)-pstrnxy
+ 2943 c determine the volumeric strain rate
+ 2944       vdep=0.3333333333*(
+ 2945      .dstrnxx(ne,inode)+dstrnyy(ne,inode)+dstrnzz(ne,inode))
+ 2946 c determine the deviatoric strain rate
+ 2947       ddepxx=(dstrnxx(ne,inode)-vdep)/dtime
+ 2948       ddepyy=(dstrnyy(ne,inode)-vdep)/dtime
+ 2949       ddepxy=(dstrnxy(ne,inode)     )/dtime
+ 2950       ddepzz=(dstrnzz(ne,inode)-vdep)/dtime
+ 2951 c determine the effective deviatoric strain rate D2
+ 2952       dotep=sqrt(0.6666666666*
+ 2953      .(ddepxx*ddepxx+ddepyy*ddepyy+ddepzz*ddepzz+2.*ddepxy*ddepxy))
+ 2954 c if thermoelastic only, do not go to unified subroutine
+ 2955 c if the effective deviatoric strain rate is too small,no plastic occurs
+ 2956       if(eppath.eq.'thermoelastic'.or.dotep.le.1.e-30)then
+ 2957 c if only elastic not plastic zone
+ 2958       p_zone(ne,inode)=0.
+ 2959 c determine the elastic strain component
+ 2960 c (only used for couple thermal eq.)
+ 2961       dstrnexx(ne,inode)=dstrnxx(ne,inode)-dstrnth0-dphase0
+ 2962       dstrneyy(ne,inode)=dstrnyy(ne,inode)-dstrnth0-dphase0
+ 2963       dstrnexy(ne,inode)=dstrnxy(ne,inode)
+ 2964       dstrnezz(ne,inode)=dstrnzz(ne,inode)-dstrnth0-dphase0
+ 2965 c two dimensional strain/stress relation "dep" doesn't mean elastic strain
+ 2966       depxx=dstrnxx(ne,inode)-dstrnth-dphase
+ 2967       depyy=dstrnyy(ne,inode)-dstrnth-dphase
+ 2968       depxy=dstrnxy(ne,inode)
+ 2969 c component of stress
+ 2970       ssigmxx(ne,inode)=ssigmxx(ne,inode)+emode(1,1)*depxx+
+ 2971      .                        emode(1,2)*depyy
+ 2972       ssigmyy(ne,inode)=ssigmyy(ne,inode)+emode(2,1)*depxx+
+ 2973      .                        emode(2,2)*depyy
+ 2974       ssigmxy(ne,inode)=ssigmxy(ne,inode)+emode(3,3)*depxy*2.
+ 2975       if(pcase.eq.'plane strain')
+ 2976      .ssigmzz(ne,inode)=ssigmzz(ne,inode)+poisson*
+ 2977      . ((emode(1,1)+emode(2,1))*depxx+(emode(1,2)+emode(2,2))*depyy)-
+ 2978      . e*(dstrnth0+dphase0)
+ 2979       end if
+ 2980 c if thermoviscoplastic state, enter unified theory
+ 2981       if(eppath.eq.'thermoviscoplastic'.and.dotep.gt.1.e-30)then
+ 2982 c substract dilatation strain (a)
+ 2983       dstrnt1=dstrnxx(ne,inode)-dstrnth0-dphase0
+ 2984       dstrnt2=dstrnyy(ne,inode)-dstrnth0-dphase0
+ 2985       dstrnt3=dstrnxy(ne,inode)
+ 2986       dstrnt4=dstrnzz(ne,inode)-dstrnth0-dphase0
+ 2987       if(volumein.le.1.e-02.or.
+ 2988      .(dmax1(abs(dstrnt1),abs(dstrnt2),
+ 2989      .      abs(dstrnt3),abs(dstrnt4)))/dtime.ge.1.)then
+ 2990       vstrain=0.3333333333*(
+ 2991      .   tstrnxx(ne,inode)+tstrnyy(ne,inode))
+ 2992       tstrnpxx(ne,inode)=tstrnxx(ne,inode)-vstrain
+ 2993       tstrnpyy(ne,inode)=tstrnyy(ne,inode)-vstrain
+ 2994       tstrnpxy(ne,inode)=tstrnxy(ne,inode)
+ 2995       tstrnpzz(ne,inode)=                 -vstrain
+ 2996       tstrnexx(ne,inode)=
+ 2997      .    tstrnxx(ne,inode)-tstrnpxx(ne,inode)-expcof*(thetaint-300.)
+ 2998       tstrneyy(ne,inode)=
+ 2999      .    tstrnyy(ne,inode)-tstrnpyy(ne,inode)-expcof*(thetaint-300.)
+ 3000       tstrnexy(ne,inode)=
+ 3001      .    tstrnxy(ne,inode)-tstrnpxy(ne,inode)
+ 3002       tstrnezz(ne,inode)=
+ 3003      .    -tstrnpzz(ne,inode)-expcof*(thetaint-300.)
+ 3004       vestrain=(
+ 3005      .    tstrnexx(ne,inode)+tstrneyy(ne,inode)+tstrnezz(ne,inode))
+ 3006       ssigmxx(ne,inode)=2.*rmu*tstrnexx(ne,inode)+rlambda*vestrain
+ 3007       ssigmyy(ne,inode)=2.*rmu*tstrneyy(ne,inode)+rlambda*vestrain
+ 3008       ssigmxy(ne,inode)=2.*rmu*tstrnexy(ne,inode)
+ 3009       ssigmzz(ne,inode)=2.*rmu*tstrnezz(ne,inode)+rlambda*vestrain
+ 3010       go to 50
+ 3011       else
+ 3012       call unified(pwork(ne,inode),thetaint,dtime,time-dtime,
+ 3013      .            dstrnt1,dstrnt2,dstrnt3,dstrnt4,
+ 3014      .            dstrnpxx(ne,inode),dstrnpyy(ne,inode),
+ 3015      .            dstrnpxy(ne,inode),dstrnpzz(ne,inode),
+ 3016      .             ssigmxx(ne,inode), ssigmyy(ne,inode),
+ 3017      .             ssigmxy(ne,inode), ssigmzz(ne,inode),
+ 3018      .             omegaxx(ne,inode), omegayy(ne,inode),
+ 3019      .             omegaxy(ne,inode), omegazz(ne,inode))
+ 3020 c determine the elastic strain increment (a)
+ 3021       dstrnexx(ne,inode)=dstrnt1-dstrnpxx(ne,inode)
+ 3022       dstrneyy(ne,inode)=dstrnt2-dstrnpyy(ne,inode)
+ 3023       dstrnexy(ne,inode)=dstrnt3-dstrnpxy(ne,inode)
+ 3024       dstrnezz(ne,inode)=dstrnt4-dstrnpzz(ne,inode)
+ 3025 c accumulate the total elastic strain and plastic strain
+ 3026       tstrnexx(ne,inode)=tstrnexx(ne,inode)+dstrnexx(ne,inode)
+ 3027       tstrneyy(ne,inode)=tstrneyy(ne,inode)+dstrneyy(ne,inode)
+ 3028       tstrnexy(ne,inode)=tstrnexy(ne,inode)+dstrnexy(ne,inode)
+ 3029       tstrnezz(ne,inode)=tstrnezz(ne,inode)+dstrnezz(ne,inode)
+ 3030 c plastic increment strain rate
+ 3031       dotvp=sqrt(0.666666666*(dstrnpxx(ne,inode)*dstrnpxx(ne,inode)+
+ 3032      .    dstrnpyy(ne,inode)*dstrnpyy(ne,inode)+
+ 3033      . 2.*dstrnpxy(ne,inode)*dstrnpxy(ne,inode)+
+ 3034      .    dstrnpzz(ne,inode)*dstrnpzz(ne,inode)))/dtime
+ 3035 c total plastic strain
+ 3036       tstrnpxx(ne,inode)=tstrnpxx(ne,inode)+dstrnpxx(ne,inode)
+ 3037       tstrnpyy(ne,inode)=tstrnpyy(ne,inode)+dstrnpyy(ne,inode)
+ 3038       tstrnpxy(ne,inode)=tstrnpxy(ne,inode)+dstrnpxy(ne,inode)
+ 3039       tstrnpzz(ne,inode)=tstrnpzz(ne,inode)+dstrnpzz(ne,inode)
+ 3040 c effective plastic strain
+ 3041       efstrnp=sqrt(0.6666666666*(tstrnpxx(ne,inode)*tstrnpxx(ne,inode)+
+ 3042      .    tstrnpyy(ne,inode)*tstrnpyy(ne,inode)+
+ 3043      . 2.*tstrnpxy(ne,inode)*tstrnpxy(ne,inode)+
+ 3044      .    tstrnpzz(ne,inode)*tstrnpzz(ne,inode)))
+ 3045 c plastic strain + elastic strain
+ 3046       strnepxx=tstrnexx(ne,inode)+tstrnpxx(ne,inode)
+ 3047       strnepyy=tstrneyy(ne,inode)+tstrnpyy(ne,inode)
+ 3048       strnepxy=tstrnexy(ne,inode)+tstrnpxy(ne,inode)
+ 3049       strnepzz=tstrnezz(ne,inode)+tstrnpzz(ne,inode)
+ 3050 c effective plastic strain + elastic strain
+ 3051       efstrnep=sqrt(0.6666666666*(strnepxx*strnepxx+
+ 3052      .    strnepyy*strnepyy+2.*strnepxy*strnepxy+
+ 3053      .    strnepzz*strnepzz))
+ 3054 c effective elastic strain
+ 3055       vstrain=0.3333333333*(tstrnexx(ne,inode)+tstrneyy(ne,inode)+
+ 3056      .                 tstrnezz(ne,inode))
+ 3057       etstrnexx=tstrnexx(ne,inode)-vstrain
+ 3058       etstrneyy=tstrneyy(ne,inode)-vstrain
+ 3059       etstrnexy=tstrnexy(ne,inode)
+ 3060       etstrnezz=tstrnezz(ne,inode)-vstrain
+ 3061       efstrne=sqrt(0.6666666666*(etstrnexx*etstrnexx+
+ 3062      .                    etstrneyy*etstrneyy+
+ 3063      .                 2.*etstrnexy*etstrnexy+
+ 3064      .                    etstrnezz*etstrnezz))
+ 3065       p_zone(ne,inode)=efstrnp/(efstrnp+efstrne)
+ 3066 c%%%%%%%%%%%%%%%above for test
+ 3067       end if
+ 3068       end if
+ 3069  50   continue
+ 3070  40   continue
+ 3071       return
+ 3072       end
+ 3073 
+ 3074 
+ 3075 
+ 3076 
+ 3077 c file const.f
+ 3078       subroutine unified(cpwork,theta,dt0,time0,
+ 3079      .            dstrnt1,dstrnt2,dstrnt3,dstrnt4,
+ 3080      .            dstrnp1,dstrnp2,dstrnp3,dstrnp4,
+ 3081      .            psigma1,psigma2,psigma3,psigma4,
+ 3082      .            omega1 , omega2, omega3, omega4)
+ 3083       implicit double precision (a-h,o-z)
+ 3084       dimension dotstrnt(4),dstrne(4),dstrnp(4),psigma(4),dsigma(4),
+ 3085      .      pdevit(4),dst(4)
+ 3086       character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 3087      .         nvid,pnvid,cname,epcase
+ 3088       common/new_guess/guessvp(4),dstrainp(4),csigma(4),
+ 3089      .         cdevit(4),dt,omega(4),pomega(4)
+ 3090       common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 3091      .         nvid,pnvid,cname,epcase
+ 3092       common/sconst/emode(3,3),rmu,rlambda,e,poisson,bulk,expcof
+ 3093       common/t/ne,inode,stemp,ftemp
+ 3094       character*20 pass
+ 3095       start=cputime(0.0)
+ 3096 c determine the elastic and material constants first
+ 3097       call smodulus(theta,0.,0.)
+ 3098       call cbodner(theta)
+ 3099       call cwalker(theta)
+ 3100 c set up the min and max iteration time
+ 3101       minit=2
+ 3102       maxit=4
+ 3103       iterate=0
+ 3104       ireset=0
+ 3105 c set up the allowance
+ 3106       eps=1.e-03
+ 3107 c store the current stress component
+ 3108       psigma(1)=psigma1
+ 3109       psigma(2)=psigma2
+ 3110       psigma(3)=psigma3
+ 3111       psigma(4)=psigma4
+ 3112 c initialize csigma
+ 3113       csigma(1)=0.
+ 3114       csigma(2)=0.
+ 3115       csigma(3)=0.
+ 3116       csigma(4)=0.
+ 3117 c replace the back stress
+ 3118       pomega(1)=omega1
+ 3119       pomega(2)=omega2
+ 3120       pomega(3)=omega3
+ 3121       pomega(4)=omega4
+ 3122 c store the current plastic work
+ 3123       ppwork=cpwork
+ 3124 c set the constant total strain rates
+ 3125       dotstrnt(1)=dstrnt1/dt0
+ 3126       dotstrnt(2)=dstrnt2/dt0
+ 3127       dotstrnt(3)=dstrnt3/dt0
+ 3128       dotstrnt(4)=dstrnt4/dt0
+ 3129 c initlalize the local time increment
+ 3130 c according to our experience the (time increment)*(strain rate)~
+ 3131 c 0.001~0.005
+ 3132 c find the largest strain rate
+ 3133       d1=abs(dotstrnt(1))
+ 3134       d2=abs(dotstrnt(2))
+ 3135       d3=abs(dotstrnt(3))
+ 3136       d4=abs(dotstrnt(4))
+ 3137       dotmax=dmax1(d1,d2,d3,d4)
+ 3138 c if the max strain rate is still too small don't even bother it
+ 3139       if(abs(dotmax).le.1.e-10)go to 50
+ 3140 c assume the proper time increment
+ 3141       dt=0.000001/abs(dotmax)
+ 3142 c if the proper time increment is larger than dt0/3., use dt0/3.
+ 3143       if(dt.ge.dt0)dt=dt0
+ 3144 c initialize the total time increment for checking
+ 3145       dtime=0.
+ 3146       time=time0
+ 3147 c calculating the preious volumetric stress
+ 3148       vstress=0.3333333333*(psigma(1)+psigma(2)+psigma(4))
+ 3149 c calculating the previous deviatoric stress
+ 3150       pdevit(1)=psigma(1)-vstress
+ 3151       pdevit(2)=psigma(2)-vstress
+ 3152       pdevit(3)=psigma(3)
+ 3153       pdevit(4)=psigma(4)-vstress
+ 3154 c initialize the guessing incremental viscoplastic strains
+ 3155 c constraint (2)
+ 3156       do 100 i=1,4
+ 3157 c     guessvp(i)=ssign(pdevit(i))*1.e-05
+ 3158       guessvp(i)=dstrnp(i)*dt/dt0
+ 3159       dstrnp(i)=0.
+ 3160  100  continue
+ 3161 c calculating the incremental elastic strains
+ 3162  20   do 110 i=1,4
+ 3163       dstrne(i)=dotstrnt(i)*dt-guessvp(i)
+ 3164  110  continue
+ 3165 c calculating the incremental stresses
+ 3166       vstrain=dstrne(1)+dstrne(2)+dstrne(4)
+ 3167       dsigma(1)=2.*rmu*dstrne(1)+rlambda*vstrain
+ 3168       dsigma(2)=2.*rmu*dstrne(2)+rlambda*vstrain
+ 3169       dsigma(3)=2.*rmu*dstrne(3)
+ 3170 c plane strain
+ 3171       if(pcase.eq.'plane strain')
+ 3172      .dsigma(4)=2.*rmu*dstrne(4)+rlambda*vstrain
+ 3173 c plane stress
+ 3174       if(pcase.eq.'plane stress')
+ 3175      .dsigma(4)=0.
+ 3176 c accumulating the incremental stress to the total stress
+ 3177       do 120 i=1,4
+ 3178       csigma(i)=psigma(i)+dsigma(i)
+ 3179  120  continue
+ 3180 c calculating the volumetric stress
+ 3181       vstress=0.3333333333*(csigma(1)+csigma(2)+csigma(4))
+ 3182 c calculate the deviatoric stresses
+ 3183       cdevit(1)=csigma(1)-vstress
+ 3184       cdevit(2)=csigma(2)-vstress
+ 3185       cdevit(3)=csigma(3)
+ 3186       cdevit(4)=csigma(4)-vstress
+ 3187 c calculate the efficitive stress effstrs
+ 3188       if(epcase.eq.'bodner')call bodner(cpwork,ppwork)
+ 3189 c      if(epcase.eq.'walker')call walker2
+ 3190       if(epcase.eq.'walker')call walker
+ 3191 c checking the convergence
+ 3192 c if all component are converge, move to next iteration
+ 3193 c set up some limit values to avoid the divergence if one of the
+ 3194 c dstraint is zero
+ 3195       error=0.
+ 3196       do 130 i=1,4
+ 3197       dst(i)=guessvp(i)
+ 3198       if(abs(guessvp(i)).le.1.e-30)dst(i)=1.
+ 3199       error=error+((dstrainp(i)-guessvp(i))*(dstrainp(i)-guessvp(i))/
+ 3200      .            (dst(i)*dst(i)))
+ 3201  130  continue
+ 3202       if(error.lt.eps)then
+ 3203 c if convergent, sum up the time increment
+ 3204       dtime=dtime+dt
+ 3205       time=time+dt
+ 3206 c check the elastic strains
+ 3207 c reset the guessing value by calculating value and recalculate
+ 3208 c constraint (2)
+ 3209       do 140 i=1,4
+ 3210       guessvp(i)=dstrainp(i)
+ 3211 c acculutating the total incremental viscoplastic strains
+ 3212       dstrnp(i)=dstrnp(i)+dstrainp(i)
+ 3213 c replace the back stress
+ 3214       pomega(i)=omega(i)
+ 3215 c replace the previous stress by current stress
+ 3216       psigma(i)=csigma(i)
+ 3217  140  continue
+ 3218 c replace the plastic work
+ 3219       ppwork=cpwork
+ 3220 c if convergent fast, double the time increment
+ 3221 c accumulate the current interation values
+ 3222       if(iterate.le.minit)then
+ 3223       pass='converge fast'
+ 3224 c     print*,'pass ',pass
+ 3225       dt=2.*dt
+ 3226       end if
+ 3227       if(iterate.gt.minit)then
+ 3228       pass='converge'
+ 3229 c     print*,'pass ',pass
+ 3230       end if
+ 3231       if(abs(dtime-dt0).le.1.e-10)go to 50
+ 3232 c check if the next time increment exceeds the dt0
+ 3233       if((dtime+dt).gt.dt0)dt=dt0-dtime
+ 3234       iterate=0
+ 3235       go to 20
+ 3236 c if not converge, then jump to this point
+ 3237       else
+ 3238 c if not converge check if the max. iteration time is reached
+ 3239 c if not reset the guessing values by calculated values
+ 3240 c and calculate again
+ 3241       if(iterate.le.maxit)then
+ 3242       pass='not converge yet'
+ 3243 c     print*,'pass ',pass
+ 3244 c reset the guessing value by calculating value and recalculate
+ 3245 c constraint (2)
+ 3246       do 150 i=1,4
+ 3247       guessvp(i)=dstrainp(i)
+ 3248  150  continue
+ 3249       iterate=iterate+1
+ 3250       go to 20
+ 3251       end if
+ 3252 c if the max. iteration time is reached, reset the value and cut the
+ 3253 c time increment
+ 3254       if(iterate.gt.maxit)then
+ 3255       pass='reset'
+ 3256       stop=cputime(0.0)
+ 3257       if((stop-start).ge.5*60.)then
+ 3258       open(41,file='unified.out')
+ 3259       print*,'the unified subroutine doesnt converge'
+ 3260       write(41,*)ne,inode,stemp,theta,ftemp
+ 3261       write(41,41)dotstrnt(1),dotstrnt(2),dotstrnt(3),dotstrnt(4)
+ 3262       write(41,41)psigma(1),psigma(2),psigma(3),psigma(4)
+ 3263       write(41,41)guessvp(1),guessvp(2),guessvp(3),guessvp(4)
+ 3264       write(41,41)ireset,dtime,dt,time,ppwork
+ 3265  41   format(e10.4,3(',',e10.4))
+ 3266       close(41)
+ 3267       stop
+ 3268       end if
+ 3269 c     print*,'pass ',pass
+ 3270       dt=dt/2.
+ 3271       ireset=ireset+1
+ 3272       iterate=0
+ 3273 c restart guessing the incremental viscoplastic strains
+ 3274 c calculating the preious volumetric stress
+ 3275       vstress=0.3333333333*(psigma(1)+psigma(2)+psigma(4))
+ 3276 c calculating the previous deviatoric stress
+ 3277       pdevit(1)=psigma(1)-vstress
+ 3278       pdevit(2)=psigma(2)-vstress
+ 3279       pdevit(3)=psigma(3)
+ 3280       pdevit(4)=psigma(4)-vstress
+ 3281 c initialize the guessing incremental viscoplastic strains
+ 3282       do 160 i=1,4
+ 3283       guessvp(i)=ssign(pdevit(i))*1.e-5
+ 3284  160  continue
+ 3285       end if
+ 3286       go to 20
+ 3287       end if
+ 3288  50   dstrnp1=dstrnp(1)
+ 3289       dstrnp2=dstrnp(2)
+ 3290       dstrnp3=dstrnp(3)
+ 3291       dstrnp4=dstrnp(4)
+ 3292       psigma1=psigma(1)
+ 3293       psigma2=psigma(2)
+ 3294       psigma3=psigma(3)
+ 3295       psigma4=psigma(4)
+ 3296       omega1=omega(1)
+ 3297       omega2=omega(2)
+ 3298       omega3=omega(3)
+ 3299       omega4=omega(4)
+ 3300       return
+ 3301     end
+ 3302  
+ 3303  
+ 3304  
+ 3305     subroutine bodner(cpwork,ppwork)
+ 3306     implicit double precision (a-h,o-z)
+ 3307     dimension devit(4)
+ 3308     common/bconst/d0,z0,z1,m0,m1,n,al
+ 3309     common/new_guess/guessvp(4),dstrainp(4),csigma(4),
+ 3310    .          cdevit(4),dt,omega(4),pomega(4)
+ 3311     real*8 m1,m0,n
+ 3312     do 10 i=1,4
+ 3313     devit(i)=cdevit(i)
+ 3314  10  continue
+ 3315     effstrs=sqrt(1.5*(
+ 3316    .devit(1)*devit(1)+devit(2)*devit(2)+devit(4)*devit(4)+
+ 3317    .2.*devit(3)*devit(3)))
+ 3318 calculate the parameter vm to avoid overflow
+ 3319     if(abs(al*cpwork).gt.1.e04)vm=m0
+ 3320     if(abs(al*cpwork).lt.1.e-20)vm=m0+m1
+ 3321     if(abs(al*cpwork).le.1.e04.and.abs(al*cpwork).ge.1.e-20)
+ 3322    .vm=m0+m1*exp(-al*cpwork)
+ 3323 calculate the parameter cz to avoid overflow
+ 3324    print*,'vm*cpwork',vm*cpwork
+ 3325     if(abs(vm*cpwork).gt.1.e04)cz=z1
+ 3326     if(abs(vm*cpwork).lt.1.e-20)cz=z0
+ 3327     if(abs(vm*cpwork).le.1.e04.and.abs(vm*cpwork).ge.1.e-20)
+ 3328    .cz=z1-(z1-z0)*exp(-vm*cpwork)
+ 3329 c aoid the limit value when effective stresses tend to zero
+ 3330     if(effstrs.le.1.e-30.or.((cz/effstrs)**(2*n)*0.5).ge.1.e06)then
+ 3331     do 20 i=1,4
+ 3332     dstrainp(i)=0.
+ 3333  20  continue
+ 3334     else
+ 3335  
+ 3336 calculate the incremental plastic strains by Bodner-Partom equation
+ 3337     dcoeff=dt*sqrt(3.)*d0*dexp(-(cz/effstrs)**(2*n)*0.5)/effstrs
+ 3338     do 30 i=1,4
+ 3339     dstrainp(i)=dcoeff*devit(i)
+ 3340  30  continue
+ 3341  
+ 3342     end if
+ 3343  accumulating the plastic work
+ 3344     cpwork=ppwork+(csigma(1)*dstrainp(1))+
+ 3345    .          (csigma(2)*dstrainp(2))+2.*
+ 3346    .          (csigma(3)*dstrainp(3))+
+ 3347    .          (csigma(4)*dstrainp(4))
+ 3348     if(cpwork.gt.2000.)cpwork=2000.
+ 3349     return
+ 3350     end
+ 3351 
+ 3352 
+ 3353     subroutine walker
+ 3354     parameter(neq=4)
+ 3355     implicit double precision (a-h,o-z)
+ 3356     dimension param(50),y(4),devit(4)
+ 3357     external bstress,divprk
+ 3358     real*8 n2,n3,n4,n5,n6,n7,d1,d2,beta
+ 3359     common/wconst/n2,n3,n4,n5,n6,n7,d1,d2,beta,r0
+ 3360     common/new_guess/guessvp(4),dstrainp(4),csigma(4),
+ 3361    .          cdevit(4),dt,omega(4),pomega(4)
+ 3362 
+ 3363 c set the initial value of backstress
+ 3364     do 5 i=1,4
+ 3365     y(i)=pomega(i)
+ 3366  5  continue
+ 3367     ido=1
+ 3368     error=1.e-04
+ 3369     param(10)=1.
+ 3370     t=0.
+ 3371 c determine back stress omega_ij
+ 3372     call divprk(ido,neq,bstress,t,dt,error,param,y)
+ 3373     do 10 i=1,4
+ 3374     omega(i)=y(i)
+ 3375 c determine the net deviator stress
+ 3376 c this devit is not real devit in the main program
+ 3377     devit(i)=1.5*cdevit(i)-omega(i)
+ 3378  10  continue
+ 3379     ido=3
+ 3380     call divprk(ido,neq,bstress,t,dt,error,param,y)
+ 3381 c determine the dummy effective stress of s_ij prime (2./3.) is correct
+ 3382     effstrs=sqrt(0.6666666666*(
+ 3383    .    devit(1)*devit(1)+devit(2)*devit(2)+devit(4)*devit(4)+
+ 3384    . 2.*devit(3)*devit(3)))
+ 3385 c determine the effective plastic strain increment
+ 3386     gefstrnp=sqrt(0.6666666666*(
+ 3387    .    guessvp(1)*guessvp(1)+guessvp(2)*guessvp(2)+
+ 3388    .    guessvp(4)*guessvp(4)+
+ 3389    . 2.*guessvp(3)*guessvp(3)))
+ 3390 c determine the hardening papameter
+ 3391     d=d1-d2*exp(-n7*gefstrnp)
+ 3392 c calculate the ratio between epvp = c devit
+ 3393     if((effstrs/d).ge.100.)then
+ 3394     dcoeff=1.e-20
+ 3395     else
+ 3396     dcoeff=dt*(exp(effstrs/d)-1.)/(beta*effstrs)
+ 3397     end if
+ 3398 c aoid the limit value when effective stresses tend to zero
+ 3399     if(effstrs.le.1.e-30)then
+ 3400     do 30 i=1,4
+ 3401     dstrainp(i)=0.
+ 3402  30  continue
+ 3403     else
+ 3404 c********************************************************
+ 3405 c calculate the incremental plastic strains by Walker equation
+ 3406     do 40 i=1,4
+ 3407     dstrainp(i)=dcoeff*devit(i)
+ 3408  40  continue
+ 3409 c********************************************************
+ 3410     end if
+ 3411     return
+ 3412     end
+ 3413 
+ 3414 
+ 3415     subroutine bstress(neq,t,y,yprime)
+ 3416     implicit double precision (a-h,o-z)
+ 3417     dimension y(neq),yprime(neq)
+ 3418     common/wconst/n2,n3,n4,n5,n6,n7,d1,d2,beta,r0
+ 3419     common/new_guess/guessvp(4),dstrainp(4),csigma(4),
+ 3420    .          cdevit(4),dt,omega(4),pomega(4)
+ 3421     real*8 n2,n3,n4,n5,n6,n7,d1,d2,beta
+ 3422 c determine the coefficient for back stress omega_ij
+ 3423     gefstrnp=sqrt(0.6666666666*(
+ 3424    .    guessvp(1)*guessvp(1)+guessvp(2)*guessvp(2)+
+ 3425    .    guessvp(4)*guessvp(4)+
+ 3426    . 2.*guessvp(3)*guessvp(3)))
+ 3427     rdot=gefstrnp/dt
+ 3428     if(rdot.le.1.e-20)then
+ 3429     gamma=n6
+ 3430     else
+ 3431     gamma=(n3+n4*exp(-n5*abs(log(rdot/r0))))*rdot+n6
+ 3432     end if
+ 3433     do 10 i=1,4
+ 3434     yprime(i)=n2*guessvp(i)/dt-y(i)*gamma
+ 3435  10  continue
+ 3436     return
+ 3437     end
+ 3438 
+ 3439 
+ 3440     subroutine walker2
+ 3441     parameter(neq=4)
+ 3442     implicit double precision (a-h,o-z)
+ 3443     dimension param(50),y(4),devit(4)
+ 3444     external bstress,divprk
+ 3445     real*8 n2,n3,n4,n5,n6,n7,d1,d2,beta
+ 3446     common/wconst/n2,n3,n4,n5,n6,n7,d1,d2,beta,r0
+ 3447     common/new_guess/guessvp(4),dstrainp(4),csigma(4),
+ 3448    .          cdevit(4),dt,omega(4),pomega(4)
+ 3449 c set the initial value of backstress
+ 3450 c determine the coefficient for back stress omega_ij
+ 3451     gefstrnp=sqrt(0.6666666666*(
+ 3452    .    guessvp(1)*guessvp(1)+
+ 3453    .    guessvp(2)*guessvp(2)+guessvp(4)*guessvp(4)+
+ 3454    . 2.*guessvp(3)*guessvp(3)))
+ 3455     rdot=gefstrnp/dt
+ 3456     if(rdot.le.1.e-20)then
+ 3457     const2=n6
+ 3458     else
+ 3459     const2=(n3+n4*exp(-n5*abs(log(rdot/r0))))*rdot+n6
+ 3460     end if
+ 3461     do 10 i=1,4
+ 3462     const1=n2*guessvp(i)/dt
+ 3463     omega(i)=const1/const2+exp(-const2*dt)*(pomega(i)-const1/const2)
+ 3464 c determine the net deviator stress
+ 3465 c this devit is not real devit in the main program
+ 3466     devit(i)=1.5*cdevit(i)-omega(i)
+ 3467  10  continue
+ 3468 c determine the dummy effective stress of s_ij prime (2./3.) is correct
+ 3469     effstrs=sqrt(0.6666666666*(
+ 3470    .    devit(1)*devit(1)+devit(2)*devit(2)+devit(4)*devit(4)+
+ 3471    . 2.*devit(3)*devit(3)))
+ 3472 c determine the effective plastic strain increment
+ 3473     gefstrnp=sqrt(0.6666666666*(
+ 3474    .    guessvp(1)*guessvp(1)+guessvp(2)*guessvp(2)+
+ 3475    .    guessvp(4)*guessvp(4)+2.*guessvp(3)*guessvp(3)))
+ 3476 c determine the hardening papameter
+ 3477     d=d1-d2*exp(-n7*gefstrnp)
+ 3478 c calculate the ratio between epvp = c devit
+ 3479     if((effstrs/d).ge.100.)then
+ 3480     dcoeff=1.e-20
+ 3481     else
+ 3482     dcoeff=dt*(exp(effstrs/d)-1.)/(beta*effstrs)
+ 3483     end if
+ 3484 c aoid the limit value when effective stresses tend to zero
+ 3485     if(effstrs.le.1.e-30)then
+ 3486     do 30 i=1,4
+ 3487     dstrainp(i)=0.
+ 3488  30  continue
+ 3489     else
+ 3490 c********************************************************
+ 3491 c calculate the incremental plastic strains by Walker equation
+ 3492     do 40 i=1,4
+ 3493     dstrainp(i)=dcoeff*devit(i)
+ 3494  40  continue
+ 3495 c********************************************************
+ 3496     end if
+ 3497     return
+ 3498     end
+ 3499 
+ 3500 
+ 3501 
+ 3502     subroutine cwalker(theta)
+ 3503     implicit double precision (a-z)
+ 3504     character*10 dummy
+ 3505     real*8 n2,n3,n4,n5,n6,n7,d1,d2,beta
+ 3506     common/wconst/n2,n3,n4,n5,n6,n7,d1,d2,beta,r0
+ 3507     data
+ 3508    .n2,    n3, n4, n5, n6,    n7, d1, d2, beta,r0/
+ 3509    .2.41e06,2000.,0.,0.3117, 4.83e-02,0.,12.4,0.,1.73e21,1.e-04/
+ 3510 c from paper
+ 3511 c   .2.274e5,750,-250.,.6600,2.5e-4,18.0,4.823,2.067,
+ 3512 c   .1.d40,3.05e-05/
+ 3513     return
+ 3514     end
+ 3515 
+ 3516 
+ 3517     subroutine cbodner(theta0)
+ 3518     implicit double precision (a-h,o-z)
+ 3519     character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 3520    .          nvid,pnvid,cname,epcase
+ 3521     common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 3522    .          nvid,pnvid,cname,epcase
+ 3523     common/sconst/emode(3,3),rmu,rlambda,e,poisson,bulk,expcof
+ 3524     common/bconst/d0,z0,z1,m0,m1,n,al
+ 3525     common/t/ne,inode,stemp,ftemp
+ 3526     real*8 m1,m0,n
+ 3527     theta=theta0-273.
+ 3528     stemp0=stemp
+ 3529     d0=10000.
+ 3530     n=3.2
+ 3531     m0=0.15
+ 3532     m1=0.25
+ 3533     al=0.0034
+ 3534     z0=2700.
+ 3535     z1=3000.
+ 3536     if(theta.ge.stemp0.and.theta.lt.ftemp)then
+ 3537     d0= 10000.+(10000.-1000.)/(stemp0-ftemp)*(theta-stemp0)
+ 3538     end if
+ 3539     if(theta.gt.ftemp)then
+ 3540     d0=1000.
+ 3541     end if
+ 3542 c power n
+ 3543     if(theta.le.863.4)then
+ 3544     n=1.055
+ 3545     else
+ 3546     n=-1.0524+2394.74/theta
+ 3547     end if
+ 3548 c z0 parameter
+ 3549     if(theta.le.838)then
+ 3550     z0=2700.
+ 3551     else
+ 3552     z0=-4950+8.5E6/theta
+ 3553     end if
+ 3554     return
+ 3555     end
+ 3556 
+ 3557 
+ 3558     function ssign(x)
+ 3559     implicit double precision(a-h,o-z)
+ 3560     if(x.gt.0.)ssign=1.
+ 3561     if(abs(x).le.1.e-50)ssign=0.
+ 3562     if(x.lt.0.)ssign=-1.
+ 3563     return
+ 3564     end
+ 3565 
+ 3566 
+ 3567 c subroutine for nodal strain, stress in fluid phase
+ 3568     subroutine freform
+ 3569     implicit double precision (a-h,o-z)
+ 3570     parameter(nmax=225,nemax=196,nbmax=60)
+ 3571     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 3572     common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+ 3573     common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+ 3574    .          dtheta(nmax),ptk3(nmax),tk3(nmax)
+ 3575     common/volume/sfrac(nmax),ffrac(nmax),sdensity(nmax),fdensity(nmax)
+ 3576     common/fluid/fv(2*nmax),cfk(2*nmax),pfk(2*nmax)
+ 3577     common/fconst/fmode(3,3),viscos,dlambda
+ 3578     common/f_stress/fsigmxx(nemax,4),fsigmyy(nemax,4),
+ 3579    .          fsigmxy(nemax,4),fsigmzz(nemax,4)
+ 3580     common/f_strain/fstrnxx(nemax,4),fstrnyy(nemax,4),
+ 3581    .          fstrnxy(nemax,4),fstrnzz(nemax,4)
+ 3582 c re-exam the fluid
+ 3583 c   do 10 i=1,nnode
+ 3584 c   if(ffrac(i).le.1.e-05)then
+ 3585 c   fv(2*i-1)=0.
+ 3586 c   fv(2*i  )=0.
+ 3587 c   end if
+ 3588 c 10  continue
+ 3589 c calculate the incremental total strains for every element
+ 3590     do 40 ne=1,nelem
+ 3591 c calculating the parameters for every integrating point
+ 3592     do 50 inode=1,4
+ 3593 c interpolating the fluid volume fraction
+ 3594     fraction=shape(inode,xcod(iel(ne,1)),ycod(iel(ne,1)),
+ 3595    .          xcod(iel(ne,2)),ycod(iel(ne,2)),
+ 3596    .          xcod(iel(ne,3)),ycod(iel(ne,3)),
+ 3597    .          xcod(iel(ne,4)),ycod(iel(ne,4)),
+ 3598    .          ffrac(iel(ne,1)),ffrac(iel(ne,2)),
+ 3599    .          ffrac(iel(ne,3)),ffrac(iel(ne,4)))
+ 3600 c evaluate the incremental total strains on the integrating points
+ 3601 c everytime determine one point
+ 3602 c 4*ne-3 = xx component
+ 3603 c 4*ne-2 = yy component
+ 3604 c 4*ne-1 = xy component
+ 3605 c 4*ne   = zz component
+ 3606 c ordering the number of the component
+ 3607 c inode=four node no.
+ 3608 c
+ 3609 c   4-----3
+ 3610 c   |     |
+ 3611 c   |     |
+ 3612 c   1-----2
+ 3613 c
+ 3614     call evalue(inode,xcod(iel(ne,1)),ycod(iel(ne,1)),
+ 3615    .               xcod(iel(ne,2)),ycod(iel(ne,2)),
+ 3616    .               xcod(iel(ne,3)),ycod(iel(ne,3)),
+ 3617    .               xcod(iel(ne,4)),ycod(iel(ne,4)),
+ 3618    .          fv(2*iel(ne,1)-1),fv(2*iel(ne,1)),
+ 3619    .          fv(2*iel(ne,2)-1),fv(2*iel(ne,2)),
+ 3620    .          fv(2*iel(ne,3)-1),fv(2*iel(ne,3)),
+ 3621    .          fv(2*iel(ne,4)-1),fv(2*iel(ne,4)),
+ 3622    .          fstrnxx(ne,inode),fstrnyy(ne,inode),
+ 3623    .          fstrnxy(ne,inode))
+ 3624 c determine the pressure
+ 3625     if(inode.eq.1)
+ 3626    .call pevalue(inode,xcod(iel(ne,1)),ycod(iel(ne,1)),
+ 3627    .               xcod(iel(ne,2)),ycod(iel(ne,2)),
+ 3628    .               xcod(iel(ne,3)),ycod(iel(ne,3)),
+ 3629    .               xcod(iel(ne,4)),ycod(iel(ne,4)),
+ 3630    .          fv(2*iel(ne,1)-1),fv(2*iel(ne,1)),
+ 3631    .          fv(2*iel(ne,2)-1),fv(2*iel(ne,2)),
+ 3632    .          fv(2*iel(ne,3)-1),fv(2*iel(ne,3)),
+ 3633    .          fv(2*iel(ne,4)-1),fv(2*iel(ne,4)),
+ 3634    .          p)
+ 3635 c     p=-dlambda*(fstrnxx(ne,inode)+fstrnyy(ne,inode))
+ 3636 c calculating the temperature on the integrating point
+ 3637     thetaint=shape(inode,xcod(iel(ne,1)),ycod(iel(ne,1)),
+ 3638    .               xcod(iel(ne,2)),ycod(iel(ne,2)),
+ 3639    .               xcod(iel(ne,3)),ycod(iel(ne,3)),
+ 3640    .               xcod(iel(ne,4)),ycod(iel(ne,4)),
+ 3641    .               theta(iel(ne,1)),theta(iel(ne,2)),
+ 3642    .               theta(iel(ne,3)),theta(iel(ne,4)))
+ 3643     call fmodulus(thetaint)
+ 3644     fsigmxx(ne,inode)=2.*viscos*fstrnxx(ne,inode)-p
+ 3645     fsigmyy(ne,inode)=2.*viscos*fstrnyy(ne,inode)-p
+ 3646     fsigmxy(ne,inode)=2.*viscos*fstrnxy(ne,inode)
+ 3647  50  continue
+ 3648  40  continue
+ 3649     return
+ 3650     end
+ 3651 
+ 3652 
+ 3653     subroutine evalue(k,x1,y1,x2,y2,x3,y3,x4,y4,
+ 3654    .               u1,v1,u2,v2,u3,v3,u4,v4,
+ 3655    .               strainxx,strainyy,
+ 3656    .               strainxy)
+ 3657     implicit double precision (a-h,o-z)
+ 3658     dimension xi(2),eta(2),x(4),y(4),u(8),bn(3,8),
+ 3659    .          derin(2,4),vjn(2,2)
+ 3660     data xi   / -0.57735026,0.57735026/
+ 3661     data eta  / -0.57735026,0.57735026/
+ 3662     x(1)=x1
+ 3663     y(1)=y1
+ 3664     x(2)=x2
+ 3665     y(2)=y2
+ 3666     x(3)=x3
+ 3667     y(3)=y3
+ 3668     x(4)=x4
+ 3669     y(4)=y4
+ 3670     u(1)=u1
+ 3671     u(2)=v1
+ 3672     u(3)=u2
+ 3673     u(4)=v2
+ 3674     u(5)=u3
+ 3675     u(6)=v3
+ 3676     u(7)=u4
+ 3677     u(8)=v4
+ 3678     strainxx=0.
+ 3679     strainyy=0.
+ 3680     strainxy=0.
+ 3681     strainzz=0
+ 3682 c define the order of the point
+ 3683     if(k.eq.1)then
+ 3684     ixi =1
+ 3685     ieta=1
+ 3686     end if
+ 3687     if(k.eq.2)then
+ 3688     ixi =2
+ 3689     ieta=1
+ 3690     end if
+ 3691     if(k.eq.3)then
+ 3692     ixi =2
+ 3693     ieta=2
+ 3694     end if
+ 3695     if(k.eq.4)then
+ 3696     ixi =1
+ 3697     ieta=2
+ 3698     end if
+ 3699 c the derivatives using usual shape functions
+ 3700     derin(1,1)=-(1.-eta(ieta))/4.
+ 3701     derin(1,2)= (1.-eta(ieta))/4.
+ 3702     derin(1,3)= (1.+eta(ieta))/4.
+ 3703     derin(1,4)=-(1.+eta(ieta))/4.
+ 3704 
+ 3705     derin(2,1)=-(1.-xi(ixi))/4.
+ 3706     derin(2,2)=-(1.+xi(ixi))/4.
+ 3707     derin(2,3)= (1.+xi(ixi))/4.
+ 3708     derin(2,4)= (1.-xi(ixi))/4.
+ 3709 c initilize the jacobian matrix
+ 3710     do 50 i=1,2
+ 3711     do 60 j=1,2
+ 3712     vjn(i,j)=0.
+ 3713 60  continue
+ 3714 50  continue
+ 3715 c define jacobian components
+ 3716     do 100 nn=1,4
+ 3717 c jacobian of usual shape functions
+ 3718     vjn(1,1)=vjn(1,1)+derin(1,nn)*x(nn)
+ 3719     vjn(1,2)=vjn(1,2)+derin(1,nn)*y(nn)
+ 3720     vjn(2,1)=vjn(2,1)+derin(2,nn)*x(nn)
+ 3721     vjn(2,2)=vjn(2,2)+derin(2,nn)*y(nn)
+ 3722 100  continue
+ 3723 c calculate the jacobian $ bold j$
+ 3724     vjacon=vjn(1,1)*vjn(2,2)-vjn(1,2)*vjn(2,1)
+ 3725 c calculate the b matrix components $bold b$ using usual shape functions
+ 3726 c for xx component only
+ 3727     bn(1,1)=(derin(1,1)*vjn(2,2)-derin(2,1)*vjn(1,2))/vjacon
+ 3728     bn(1,2)=0.
+ 3729     bn(1,3)=(derin(1,2)*vjn(2,2)-derin(2,2)*vjn(1,2))/vjacon
+ 3730     bn(1,4)=0.
+ 3731     bn(1,5)=(derin(1,3)*vjn(2,2)-derin(2,3)*vjn(1,2))/vjacon
+ 3732     bn(1,6)=0.
+ 3733     bn(1,7)=(derin(1,4)*vjn(2,2)-derin(2,4)*vjn(1,2))/vjacon
+ 3734     bn(1,8)=0.
+ 3735 c for yy component only
+ 3736     bn(2,1)=0.
+ 3737     bn(2,2)=(-derin(1,1)*vjn(2,1)+derin(2,1)*vjn(1,1))/vjacon
+ 3738     bn(2,3)=0.
+ 3739     bn(2,4)=(-derin(1,2)*vjn(2,1)+derin(2,2)*vjn(1,1))/vjacon
+ 3740     bn(2,5)=0.
+ 3741     bn(2,6)=(-derin(1,3)*vjn(2,1)+derin(2,3)*vjn(1,1))/vjacon
+ 3742     bn(2,7)=0.
+ 3743     bn(2,8)=(-derin(1,4)*vjn(2,1)+derin(2,4)*vjn(1,1))/vjacon
+ 3744 c for xy component only
+ 3745     bn(3,1)=(-derin(1,1)*vjn(2,1)+derin(2,1)*vjn(1,1))/vjacon
+ 3746     bn(3,2)=( derin(1,1)*vjn(2,2)-derin(2,1)*vjn(1,2))/vjacon
+ 3747     bn(3,3)=(-derin(1,2)*vjn(2,1)+derin(2,2)*vjn(1,1))/vjacon
+ 3748     bn(3,4)=( derin(1,2)*vjn(2,2)-derin(2,2)*vjn(1,2))/vjacon
+ 3749     bn(3,5)=(-derin(1,3)*vjn(2,1)+derin(2,3)*vjn(1,1))/vjacon
+ 3750     bn(3,6)=( derin(1,3)*vjn(2,2)-derin(2,3)*vjn(1,2))/vjacon
+ 3751     bn(3,7)=(-derin(1,4)*vjn(2,1)+derin(2,4)*vjn(1,1))/vjacon
+ 3752     bn(3,8)=( derin(1,4)*vjn(2,2)-derin(2,4)*vjn(1,2))/vjacon
+ 3753     do 40 i=1,8
+ 3754     strainxx=strainxx+bn(1,i)*u(i)
+ 3755     strainyy=strainyy+bn(2,i)*u(i)
+ 3756     strainxy=strainxy+bn(3,i)*u(i)/2.
+ 3757  40  continue
+ 3758     return
+ 3759     end
+ 3760 
+ 3761 
+ 3762     subroutine pevalue(k,x1,y1,x2,y2,x3,y3,x4,y4,
+ 3763    .               u1,v1,u2,v2,u3,v3,u4,v4,p)
+ 3764     implicit double precision (a-h,o-z)
+ 3765     dimension xi(1),eta(1),x(4),y(4),u(8),bn(3,8),
+ 3766    .          derin(2,4),vjn(2,2)
+ 3767     common/fconst/fmode(3,3),viscos,dlambda
+ 3768     data xi   / 0./
+ 3769     data eta  / 0./
+ 3770     x(1)=x1
+ 3771     y(1)=y1
+ 3772     x(2)=x2
+ 3773     y(2)=y2
+ 3774     x(3)=x3
+ 3775     y(3)=y3
+ 3776     x(4)=x4
+ 3777     y(4)=y4
+ 3778     u(1)=u1
+ 3779     u(2)=v1
+ 3780     u(3)=u2
+ 3781     u(4)=v2
+ 3782     u(5)=u3
+ 3783     u(6)=v3
+ 3784     u(7)=u4
+ 3785     u(8)=v4
+ 3786     strainxx=0.
+ 3787     strainyy=0.
+ 3788     p=0.
+ 3789     ixi=1
+ 3790     ieta=1
+ 3791 c the derivatives using usual shape functions
+ 3792     derin(1,1)=-(1.-eta(ieta))/4.
+ 3793     derin(1,2)= (1.-eta(ieta))/4.
+ 3794     derin(1,3)= (1.+eta(ieta))/4.
+ 3795     derin(1,4)=-(1.+eta(ieta))/4.
+ 3796 
+ 3797     derin(2,1)=-(1.-xi(ixi))/4.
+ 3798     derin(2,2)=-(1.+xi(ixi))/4.
+ 3799     derin(2,3)= (1.+xi(ixi))/4.
+ 3800     derin(2,4)= (1.-xi(ixi))/4.
+ 3801 c initilize the jacobian matrix
+ 3802     do 50 i=1,2
+ 3803     do 60 j=1,2
+ 3804     vjn(i,j)=0.
+ 3805 60  continue
+ 3806 50  continue
+ 3807 c define jacobian components
+ 3808     do 100 nn=1,4
+ 3809 c jacobian of usual shape functions
+ 3810     vjn(1,1)=vjn(1,1)+derin(1,nn)*x(nn)
+ 3811     vjn(1,2)=vjn(1,2)+derin(1,nn)*y(nn)
+ 3812     vjn(2,1)=vjn(2,1)+derin(2,nn)*x(nn)
+ 3813     vjn(2,2)=vjn(2,2)+derin(2,nn)*y(nn)
+ 3814 100  continue
+ 3815 c calculate the jacobian $ bold j$
+ 3816     vjacon=vjn(1,1)*vjn(2,2)-vjn(1,2)*vjn(2,1)
+ 3817 c calculate the b matrix components $bold b$ using usual shape functions
+ 3818 c for xx component only
+ 3819     bn(1,1)=(derin(1,1)*vjn(2,2)-derin(2,1)*vjn(1,2))/vjacon
+ 3820     bn(1,2)=0.
+ 3821     bn(1,3)=(derin(1,2)*vjn(2,2)-derin(2,2)*vjn(1,2))/vjacon
+ 3822     bn(1,4)=0.
+ 3823     bn(1,5)=(derin(1,3)*vjn(2,2)-derin(2,3)*vjn(1,2))/vjacon
+ 3824     bn(1,6)=0.
+ 3825     bn(1,7)=(derin(1,4)*vjn(2,2)-derin(2,4)*vjn(1,2))/vjacon
+ 3826     bn(1,8)=0.
+ 3827 c for yy component only
+ 3828     bn(2,1)=0.
+ 3829     bn(2,2)=(-derin(1,1)*vjn(2,1)+derin(2,1)*vjn(1,1))/vjacon
+ 3830     bn(2,3)=0.
+ 3831     bn(2,4)=(-derin(1,2)*vjn(2,1)+derin(2,2)*vjn(1,1))/vjacon
+ 3832     bn(2,5)=0.
+ 3833     bn(2,6)=(-derin(1,3)*vjn(2,1)+derin(2,3)*vjn(1,1))/vjacon
+ 3834     bn(2,7)=0.
+ 3835     bn(2,8)=(-derin(1,4)*vjn(2,1)+derin(2,4)*vjn(1,1))/vjacon
+ 3836 c for xy component only
+ 3837     bn(3,1)=(-derin(1,1)*vjn(2,1)+derin(2,1)*vjn(1,1))/vjacon
+ 3838     bn(3,2)=( derin(1,1)*vjn(2,2)-derin(2,1)*vjn(1,2))/vjacon
+ 3839     bn(3,3)=(-derin(1,2)*vjn(2,1)+derin(2,2)*vjn(1,1))/vjacon
+ 3840     bn(3,4)=( derin(1,2)*vjn(2,2)-derin(2,2)*vjn(1,2))/vjacon
+ 3841     bn(3,5)=(-derin(1,3)*vjn(2,1)+derin(2,3)*vjn(1,1))/vjacon
+ 3842     bn(3,6)=( derin(1,3)*vjn(2,2)-derin(2,3)*vjn(1,2))/vjacon
+ 3843     bn(3,7)=(-derin(1,4)*vjn(2,1)+derin(2,4)*vjn(1,1))/vjacon
+ 3844     bn(3,8)=( derin(1,4)*vjn(2,2)-derin(2,4)*vjn(1,2))/vjacon
+ 3845     do 40 i=1,8
+ 3846     strainxx=strainxx+bn(1,i)*u(i)
+ 3847     strainyy=strainyy+bn(2,i)*u(i)
+ 3848  40  continue
+ 3849     p=-dlambda*(strainxx+strainyy)/4.
+ 3850     return
+ 3851     end
+ 3852 
+ 3853 
+ 3854     function shape(k,x1,y1,x2,y2,x3,y3,x4,y4,
+ 3855    .               data1,data2,data3,data4)
+ 3856     implicit double precision (a-h,o-z)
+ 3857     dimension x(4),y(4),xi(2),eta(2),shapn(4),data(4)
+ 3858     data xi   / -0.57735026,0.57735026/
+ 3859     data eta  / -0.57735026,0.57735026/
+ 3860     x(1)=x1
+ 3861     y(1)=y1
+ 3862     x(2)=x2
+ 3863     y(2)=y2
+ 3864     x(3)=x3
+ 3865     y(3)=y3
+ 3866     x(4)=x4
+ 3867     y(4)=y4
+ 3868     data(1)=data1
+ 3869     data(2)=data2
+ 3870     data(3)=data3
+ 3871     data(4)=data4
+ 3872     shape=0.
+ 3873 c define the order of the point
+ 3874     if(k.eq.1)then
+ 3875     ixi =1
+ 3876     ieta=1
+ 3877     end if
+ 3878     if(k.eq.2)then
+ 3879     ixi =2
+ 3880     ieta=1
+ 3881     end if
+ 3882     if(k.eq.3)then
+ 3883     ixi =2
+ 3884     ieta=2
+ 3885     end if
+ 3886     if(k.eq.4)then
+ 3887     ixi =1
+ 3888     ieta=2
+ 3889     end if
+ 3890     shapn(1)=(1.-xi(ixi))*(1.-eta(ieta))/4.
+ 3891     shapn(2)=(1.+xi(ixi))*(1.-eta(ieta))/4.
+ 3892     shapn(3)=(1.+xi(ixi))*(1.+eta(ieta))/4.
+ 3893     shapn(4)=(1.-xi(ixi))*(1.+eta(ieta))/4.
+ 3894     shape=data(1)*shapn(1)+data(2)*shapn(2)+
+ 3895    .    data(3)*shapn(3)+data(4)*shapn(4)
+ 3896     return
+ 3897     end
+ 3898 
+ 3899 
+ 3900     subroutine smodulus(theta0,x,y)
+ 3901     implicit double precision (a-h,o-z)
+ 3902     character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 3903    .          nvid,pnvid,cname,epcase
+ 3904     common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 3905    .          nvid,pnvid,cname,epcase
+ 3906     common/sconst/emode(3,3),rmu,rlambda,e,poisson,bulk,expcof
+ 3907     common/t/ne,inode,stemp,ftemp
+ 3908 c constant material constant
+ 3909 c based on
+ 3910 c  E=3.e05
+ 3911 c  nu=0.3
+ 3912     expcof=1.17e-05
+ 3913     stemp0=stemp
+ 3914     theta=theta0-273.
+ 3915     rmu=1.15385e05
+ 3916     bulk=2.5e05
+ 3917     rlambda=bulk-0.6666666666*rmu
+ 3918     poisson=(3.*bulk-2.*rmu)/(6.*bulk+2.*rmu)
+ 3919     e=9.*bulk*rmu/(3.*bulk+rmu)
+ 3920 
+ 3921     if(theta.ge.stemp0.and.theta.lt.ftemp)then
+ 3922     rmu=1.15385e05+(1.15385e05-1.e-04)/(stemp0-ftemp)*(theta-stemp0)
+ 3923     bulk=2.5e05+(2.5e05-0.1e05)/(stemp0-ftemp)*(theta-stemp0)
+ 3924     rlambda=bulk-0.6666666666*rmu
+ 3925     poisson=(3.*bulk-2.*rmu)/(6.*bulk+2.*rmu)
+ 3926     e=9.*bulk*rmu/(3.*bulk+rmu)
+ 3927     end if
+ 3928 
+ 3929     if(theta.ge.ftemp)then
+ 3930     rmu=1.e-04
+ 3931     bulk=0.1e5
+ 3932     rlambda=bulk-0.6666666666*rmu
+ 3933     poisson=(3.*bulk-2.*rmu)/(6.*bulk+2.*rmu)
+ 3934     e=9.*bulk*rmu/(3.*bulk+rmu)
+ 3935     end if
+ 3936 
+ 3937 c check for inhomogeneous problem
+ 3938 c    r=sqrt(x*x+y*y)
+ 3939 c    if(r.le.1.e-02)then
+ 3940 c    e=3.e05
+ 3941 c    poisson=0.3
+ 3942 c    end if
+ 3943 c    if(r.gt.1.e-02)then
+ 3944 c    e=2.e05
+ 3945 c    poisson=0.35
+ 3946 c    end if
+ 3947 c    rmu=e/(2.*(1.+poisson))
+ 3948 c plane strain relation
+ 3949     if(pcase.eq.'plane strain')rlambda=rlambda
+ 3950 c plane stress relation
+ 3951     if(pcase.eq.'plane stress')
+ 3952    .rlambda=2.*rlambda*rmu/(2.*rmu+rlambda)
+ 3953 c elastic modulus for solid
+ 3954     emode(1,1)=2.*rmu+rlambda
+ 3955     emode(1,2)=rlambda
+ 3956     emode(3,3)=rmu
+ 3957     emode(1,3)=0.
+ 3958     emode(2,3)=0.
+ 3959 c symmetric parts
+ 3960     emode(2,1)=emode(1,2)
+ 3961     emode(2,2)=emode(1,1)
+ 3962     emode(3,1)=emode(1,3)
+ 3963     emode(3,2)=emode(2,3)
+ 3964     return
+ 3965     end
+ 3966 
+ 3967 
+ 3968     subroutine thermo(theta0)
+ 3969     implicit double precision (a-h,o-z)
+ 3970     character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 3971    .          nvid,pnvid,cname,epcase
+ 3972     common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 3973    .          nvid,pnvid,cname,epcase
+ 3974     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 3975     common/tconst/scond,fcond,scv,fcv,convection
+ 3976     theta=theta0-273.
+ 3977 c coefficient of coefficient and convection (W/m^2 K)
+ 3978     convection=48.41
+ 3979     scond=46.1
+ 3980     fcond=27.2
+ 3981     if(time.ge.25.)convection=484.1
+ 3982     if(matpath.eq.'constant')then
+ 3983 c heat conductivity W/(m K)
+ 3984     scond=46.1
+ 3985     fcond=27.2
+ 3986 c specific heat J/(kg m)
+ 3987     scv=477.
+ 3988     fcv=477.
+ 3989     end if
+ 3990     if(matpath.eq.'nonconstant')then
+ 3991 c heat conductiviey W/(m K)
+ 3992     scond=tscond(theta)
+ 3993 c specific heat J/(kg m)
+ 3994     scv=tscv(theta)
+ 3995     end if
+ 3996     return
+ 3997     end
+ 3998 
+ 3999 
+ 4000     function tscond(theta)
+ 4001     implicit double precision (a-h,o-z)
+ 4002     if(theta.le.100.)tscond=46.1
+ 4003     if(theta.gt.100..and.theta.le.800.)tscond=46.1-0.02728*(theta-100.)
+ 4004     if(theta.ge.800.)tscond=27.
+ 4005     return
+ 4006     end
+ 4007 
+ 4008 
+ 4009     function tscv(theta)
+ 4010     implicit double precision (a-h,o-z)
+ 4011     if(theta.le.100.)tscv=477.
+ 4012     if(theta.gt.100..and.theta.le.800.)tscv=477.+0.491428*(theta-100.)
+ 4013     if(theta.ge.800.)tscv=821.
+ 4014     return
+ 4015     end
+ 4016 
+ 4017 
+ 4018     subroutine soutput
+ 4019     implicit double precision (a-h,o-z)
+ 4020     parameter(nmax=225,nemax=196,nbmax=60)
+ 4021     dimension x(4),y(4)
+ 4022     character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 4023    .          nvid,pnvid,cname,epcase
+ 4024     common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 4025    .          nvid,pnvid,cname,epcase
+ 4026     common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+ 4027     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 4028     common/solid/su(2*nmax),du(2*nmax),psu(2*nmax)
+ 4029     common/volume/sfrac(nmax),ffrac(nmax),sdensity(nmax),fdensity(nmax)
+ 4030     common/s_stress/ssigmxx(nemax,4),ssigmyy(nemax,4),
+ 4031    .          ssigmxy(nemax,4),ssigmzz(nemax,4)
+ 4032     common/s_strain/dstrnxx(nemax,4),dstrnyy(nemax,4),
+ 4033    .          dstrnxy(nemax,4),dstrnzz(nemax,4),
+ 4034    .          dstrnexx(nemax,4),dstrneyy(nemax,4),
+ 4035    .          dstrnexy(nemax,4),dstrnezz(nemax,4),
+ 4036    .          dstrnpxx(nemax,4),dstrnpyy(nemax,4),
+ 4037    .          dstrnpxy(nemax,4),dstrnpzz(nemax,4),pwork(nemax,4)
+ 4038     common/tstrain/tstrnexx(nemax,4),tstrneyy(nemax,4),
+ 4039    .          tstrnexy(nemax,4),tstrnezz(nemax,4),
+ 4040    .          tstrnpxx(nemax,4),tstrnpyy(nemax,4),
+ 4041    .          tstrnpxy(nemax,4),tstrnpzz(nemax,4),
+ 4042    .          tstrnxx(nemax,4),tstrnyy(nemax,4),
+ 4043    .          tstrnxy(nemax,4),
+ 4044    .          p_zone(nemax,4)
+ 4045     write(10,*)'The current time is ',time
+ 4046     write(10,*)'node #  dispx dispy'
+ 4047     do 10 i=1,nnode
+ 4048     write(10,101)i,du(2*i-1),du(2*i)
+ 4049  10  continue
+ 4050 c print out then elemental value
+ 4051     write(10,*)
+ 4052    .' # strainxx  strainyy  strainxy  stressxx  stressyy  stressxy'
+ 4053     if(eppath.eq.'thermoviscoplastic')then
+ 4054     write(12,*)'The current time is ',time
+ 4055     write(12,*)'#  dstrnexx  dstrtneyy  dstrnexy  dstrnezz ',
+ 4056    .         '  dstrnpxx  dstrnpyy  dstrnpxy  dstrnpzz pwork'
+ 4057     end if
+ 4058     write(10,*)'in determining stress, the time is ',time
+ 4059     do 20 ne=1,nelem
+ 4060     x(1)=xcod(iel(ne,1))
+ 4061     x(2)=xcod(iel(ne,2))
+ 4062     x(3)=xcod(iel(ne,3))
+ 4063     x(4)=xcod(iel(ne,4))
+ 4064     y(1)=ycod(iel(ne,1))
+ 4065     y(2)=ycod(iel(ne,2))
+ 4066     y(3)=ycod(iel(ne,3))
+ 4067     y(4)=ycod(iel(ne,4))
+ 4068     fraction=(sfrac(iel(ne,1))+sfrac(iel(ne,2))+
+ 4069    .          sfrac(iel(ne,3))+sfrac(iel(ne,4)))/4.
+ 4070 c strain component
+ 4071     strnxx=velem(x,y,
+ 4072    .  tstrnxx(ne,1),tstrnxx(ne,2),tstrnxx(ne,3),tstrnxx(ne,4))
+ 4073     strnyy=velem(x,y,
+ 4074    .  tstrnyy(ne,1),tstrnyy(ne,2),tstrnyy(ne,3),tstrnyy(ne,4))
+ 4075     strnxy=velem(x,y,
+ 4076    .  tstrnxy(ne,1),tstrnxy(ne,2),tstrnxy(ne,3),tstrnxy(ne,4))
+ 4077 c stress component
+ 4078     strsxx=fraction*velem(x,y,
+ 4079    .  ssigmxx(ne,1),ssigmxx(ne,2),ssigmxx(ne,3),ssigmxx(ne,4))
+ 4080     strsyy=fraction*velem(x,y,
+ 4081    .  ssigmyy(ne,1),ssigmyy(ne,2),ssigmyy(ne,3),ssigmyy(ne,4))
+ 4082     strsxy=fraction*velem(x,y,
+ 4083    .  ssigmxy(ne,1),ssigmxy(ne,2),ssigmxy(ne,3),ssigmxy(ne,4))
+ 4084     strszz=fraction*velem(x,y,
+ 4085    .  ssigmzz(ne,1),ssigmzz(ne,2),ssigmzz(ne,3),ssigmzz(ne,4))
+ 4086     write(10,404)ne,strnxx,strnyy,strnxy,
+ 4087    .          strsxx,strsyy,strsxy,strszz
+ 4088 c    write(10,404)ne,strsxx,strsyy,strszz
+ 4089  404  format(i3,7(',',e10.4))
+ 4090 c inelastic component
+ 4091     if(eppath.eq.'thermoviscoplastic')then
+ 4092 c elastic component
+ 4093     strnexx=fraction*velem(x,y,
+ 4094    .  dstrnexx(ne,1),dstrnexx(ne,2),dstrnexx(ne,3),dstrnexx(ne,4))
+ 4095     strneyy=fraction*velem(x,y,
+ 4096    .  dstrneyy(ne,1),dstrneyy(ne,2),dstrneyy(ne,3),dstrneyy(ne,4))
+ 4097     strnexy=fraction*velem(x,y,
+ 4098    .  dstrnexy(ne,1),dstrnexy(ne,2),dstrnexy(ne,3),dstrnexy(ne,4))
+ 4099     strnezz=fraction*velem(x,y,
+ 4100    .  dstrnezz(ne,1),dstrnezz(ne,2),dstrnezz(ne,3),dstrnezz(ne,4))
+ 4101 c plastic component
+ 4102     strnpxx=fraction*velem(x,y,
+ 4103    .  dstrnpxx(ne,1),dstrnpxx(ne,2),dstrnpxx(ne,3),dstrnpxx(ne,4))
+ 4104     strnpyy=fraction*velem(x,y,
+ 4105    .  dstrnpyy(ne,1),dstrnpyy(ne,2),dstrnpyy(ne,3),dstrnpyy(ne,4))
+ 4106     strnpxy=fraction*velem(x,y,
+ 4107    .  dstrnpxy(ne,1),dstrnpxy(ne,2),dstrnpxy(ne,3),dstrnpxy(ne,4))
+ 4108     strnpzz=fraction*velem(x,y,
+ 4109    .  dstrnpzz(ne,1),dstrnpzz(ne,2),dstrnpzz(ne,3),dstrnpzz(ne,4))
+ 4110 c plastic zone
+ 4111     plastic_zone=fraction*velem(x,y,
+ 4112    .  p_zone(ne,1),p_zone(ne,2),p_zone(ne,3),p_zone(ne,4))
+ 4113 c plastic wrok term
+ 4114     work=fraction*velem(x,y,
+ 4115    .  pwork(ne,1),pwork(ne,2),pwork(ne,3),pwork(ne,4))
+ 4116 c    write(12,202)ne,strnexx,strneyy,strnexy,strnezz,
+ 4117 c   .          strnpxx,strnpyy,strnpxy,strnpzz,work,plastic_zone
+ 4118     write(12,202)ne,work,plastic_zone
+ 4119     end if
+ 4120  20  continue
+ 4121  202 format(i3,2(',',e10.4))
+ 4122     return
+ 4123     end
+ 4124 
+ 4125 
+ 4126 
+ 4127     subroutine foutput
+ 4128     implicit double precision (a-h,o-z)
+ 4129     parameter(nmax=225,nemax=196,nbmax=60)
+ 4130     dimension x(4),y(4)
+ 4131     common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+ 4132     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 4133     common/fluid/fv(2*nmax),cfk(2*nmax),pfk(2*nmax)
+ 4134     common/f_stress/fsigmxx(nemax,4),fsigmyy(nemax,4),
+ 4135    .          fsigmxy(nemax,4),fsigmzz(nemax,4)
+ 4136     common/f_strain/fstrnxx(nemax,4),fstrnyy(nemax,4),
+ 4137    .          fstrnxy(nemax,4),fstrnzz(nemax,4)
+ 4138     write(11,*)'The current time is ',time
+ 4139     write(11,*)'node #  velocity_x  velocity_y'
+ 4140     k=0
+ 4141 c   do 10 i=1,211,15
+ 4142 c   do 20 j=0,8
+ 4143 c   ij=i+j
+ 4144 c   k=k+1
+ 4145 c   write(11,101)k,fv(2*ij-1),fv(2*ij)
+ 4146 c 20  continue
+ 4147 c 10  continue
+ 4148     do 10 i=1,nnode
+ 4149     write(11,101)i,fv(2*i-1),fv(2*i)
+ 4150  10  continue
+ 4151 c print out then elemental value
+ 4152  101  format(i3,2(',',e10.4))
+ 4153     write(11,*)
+ 4154    .' # strainxx  strainyy  strainxy  stressxx  stressyy  stressxy',
+ 4155    .' pressure'
+ 4156     do 30 ne=1,nelem
+ 4157     x(1)=xcod(iel(ne,1))
+ 4158     x(2)=xcod(iel(ne,2))
+ 4159     x(3)=xcod(iel(ne,3))
+ 4160     x(4)=xcod(iel(ne,4))
+ 4161     y(1)=ycod(iel(ne,1))
+ 4162     y(2)=ycod(iel(ne,2))
+ 4163     y(3)=ycod(iel(ne,3))
+ 4164     y(4)=ycod(iel(ne,4))
+ 4165     fraction=1.
+ 4166 c strain component
+ 4167     strnxx=fraction*velem(x,y,
+ 4168    .  fstrnxx(ne,1),fstrnxx(ne,2),fstrnxx(ne,3),fstrnxx(ne,4))
+ 4169     strnyy=fraction*velem(x,y,
+ 4170    .  fstrnyy(ne,1),fstrnyy(ne,2),fstrnyy(ne,3),fstrnyy(ne,4))
+ 4171     strnxy=fraction*velem(x,y,
+ 4172    .  fstrnxy(ne,1),fstrnxy(ne,2),fstrnxy(ne,3),fstrnxy(ne,4))
+ 4173 c stress component
+ 4174     strsxx=fraction*velem(x,y,
+ 4175    .  fsigmxx(ne,1),fsigmxx(ne,2),fsigmxx(ne,3),fsigmxx(ne,4))
+ 4176     strsyy=fraction*velem(x,y,
+ 4177    .  fsigmyy(ne,1),fsigmyy(ne,2),fsigmyy(ne,3),fsigmyy(ne,4))
+ 4178     strsxy=fraction*velem(x,y,
+ 4179    .  fsigmxy(ne,1),fsigmxy(ne,2),fsigmxy(ne,3),fsigmxy(ne,4))
+ 4180     p=-(strsxx+strsyy)/2.
+ 4181 c    write(11,404)ne,strnxx,strnyy,strnxy,strsxx,strsyy,strsxy,p
+ 4182  30  continue
+ 4183 c 404  format(i3,7(',',e10.4))
+ 4184     return
+ 4185     end
+ 4186 
+ 4187 
+ 4188 
+ 4189     function velem(x,y,vint1,vint2,vint3,vint4)
+ 4190     implicit double precision (a-h,o-z)
+ 4191     dimension vint(4),x(4),y(4),xi(2),eta(2),
+ 4192    .          derin(2,4),vjn(2,2)
+ 4193     data xi   / -0.57735026,0.57735026/
+ 4194     data eta  / -0.57735026,0.57735026/
+ 4195     vint(1)=vint1
+ 4196     vint(2)=vint2
+ 4197     vint(3)=vint3
+ 4198     vint(4)=vint4
+ 4199 c reset the volume dv
+ 4200     dvolume=0.
+ 4201 c reset the value
+ 4202     velem=0.
+ 4203 c for every single element
+ 4204     do 20 k=1,4
+ 4205 c define the order of the point
+ 4206     if(k.eq.1)then
+ 4207     ixi =1
+ 4208     ieta=1
+ 4209     end if
+ 4210     if(k.eq.2)then
+ 4211     ixi =2
+ 4212     ieta=1
+ 4213     end if
+ 4214     if(k.eq.3)then
+ 4215     ixi =2
+ 4216     ieta=2
+ 4217     end if
+ 4218     if(k.eq.4)then
+ 4219     ixi =1
+ 4220     ieta=2
+ 4221     end if
+ 4222 c the derivatives using usual shape functions
+ 4223     derin(1,1)=-(1.-eta(ieta))/4.
+ 4224     derin(1,2)= (1.-eta(ieta))/4.
+ 4225     derin(1,3)= (1.+eta(ieta))/4.
+ 4226     derin(1,4)=-(1.+eta(ieta))/4.
+ 4227 
+ 4228     derin(2,1)=-(1.-xi(ixi))/4.
+ 4229     derin(2,2)=-(1.+xi(ixi))/4.
+ 4230     derin(2,3)= (1.+xi(ixi))/4.
+ 4231     derin(2,4)= (1.-xi(ixi))/4.
+ 4232 c initilize the jacobian matrix
+ 4233     do 50 i=1,2
+ 4234     do 60 j=1,2
+ 4235     vjn(i,j)=0.
+ 4236 60  continue
+ 4237 50  continue
+ 4238 c define jacobian components
+ 4239     do 100 nn=1,4
+ 4240 c jacobian of usual shape functions
+ 4241     vjn(1,1)=vjn(1,1)+derin(1,nn)*x(nn)
+ 4242     vjn(1,2)=vjn(1,2)+derin(1,nn)*y(nn)
+ 4243     vjn(2,1)=vjn(2,1)+derin(2,nn)*x(nn)
+ 4244     vjn(2,2)=vjn(2,2)+derin(2,nn)*y(nn)
+ 4245 100  continue
+ 4246 c calculate the jacobian $ bold j$
+ 4247     vjacon=vjn(1,1)*vjn(2,2)-vjn(1,2)*vjn(2,1)
+ 4248     dvolume=dvolume+vjacon
+ 4249     velem=velem+vint(k)*vjacon
+ 4250 20   continue
+ 4251 c divided by volume dv
+ 4252     velem=velem/dvolume
+ 4253     return
+ 4254     end
+ 4255 
+ 4256 
+ 4257     subroutine dump
+ 4258     implicit double precision (a-h,o-z)
+ 4259     parameter(nmax=225,nemax=196,nbmax=60)
+ 4260     character*40 sbc(2*nmax)
+ 4261     character*40 fbc(2*nmax)
+ 4262     character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 4263    .          nvid,pnvid,cname,epcase
+ 4264     character*4 bcq(nbmax)
+ 4265     common/path/id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 4266    .          nvid,pnvid,cname,epcase
+ 4267     common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 4268     common/shape/xcod(nmax),ycod(nmax),iel(nemax,4)
+ 4269     common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+ 4270    .          dtheta(nmax),ptk3(nmax),tk3(nmax)
+ 4271     common/t_boundary/bcq,itbd(nbmax,2),valueq(nbmax,2),ielt(nbmax),
+ 4272    .          valuet(nbmax)
+ 4273     common/s_boundary/sbc,svalue(2*nmax)
+ 4274     common/f_boundary/fbc,fvalue(2*nmax)
+ 4275     common/phase/strnph(nmax),pstrnph(nmax),dstrnph(nmax),dvf(nmax),
+ 4276    .          va(nmax),vb(nmax),vf(nmax),vp(nmax),vm(nmax),tmax(nmax)
+ 4277     common/solid/su(2*nmax),du(2*nmax),psu(2*nmax)
+ 4278     common/fluid/fv(2*nmax),cfk(2*nmax),pfk(2*nmax)
+ 4279     common/s_stress/ssigmxx(nemax,4),ssigmyy(nemax,4),
+ 4280    .          ssigmxy(nemax,4),ssigmzz(nemax,4)
+ 4281     common/s_strain/dstrnxx(nemax,4),dstrnyy(nemax,4),
+ 4282    .          dstrnxy(nemax,4),dstrnzz(nemax,4),
+ 4283    .          dstrnexx(nemax,4),dstrneyy(nemax,4),
+ 4284    .          dstrnexy(nemax,4),dstrnezz(nemax,4),
+ 4285    .          dstrnpxx(nemax,4),dstrnpyy(nemax,4),
+ 4286    .          dstrnpxy(nemax,4),dstrnpzz(nemax,4),pwork(nemax,4)
+ 4287     common/tstrain/tstrnexx(nemax,4),tstrneyy(nemax,4),
+ 4288    .          tstrnexy(nemax,4),tstrnezz(nemax,4),
+ 4289    .          tstrnpxx(nemax,4),tstrnpyy(nemax,4),
+ 4290    .          tstrnpxy(nemax,4),tstrnpzz(nemax,4),
+ 4291    .          tstrnxx(nemax,4),tstrnyy(nemax,4),
+ 4292    .          tstrnxy(nemax,4),
+ 4293    .          p_zone(nemax,4)
+ 4294     common/f_stress/fsigmxx(nemax,4),fsigmyy(nemax,4),
+ 4295    .          fsigmxy(nemax,4),fsigmzz(nemax,4)
+ 4296     common/f_strain/fstrnxx(nemax,4),fstrnyy(nemax,4),
+ 4297    .          fstrnxy(nemax,4),fstrnzz(nemax,4)
+ 4298     common/back/omegaxx(nemax,4),omegayy(nemax,4),
+ 4299    .          omegaxy(nemax,4),omegazz(nemax,4)
+ 4300 
+ 4301       common/dump/begin,end
+ 4302       open(21,file='fem2.dump',form='unformatted')
+ 4303       write(21)id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 4304      .        nvid,pnvid,cname,epcase
+ 4305       write(21)nnode,nelem,time,dtime,nbc,nbcq,nbct
+ 4306       write(21)xcod,ycod,iel
+ 4307       write(21)theta,gtheta,ptheta,dtheta,ptk3
+ 4308       write(21)bcq,itbd,ielt,valuet
+ 4309       write(21)strnph,pstrnph,dstrnph,dvf,va,vb,vf,vp,vm,tmax
+ 4310       write(21)sbc,svalue,fbc,fvalue
+ 4311       write(21)du,psu
+ 4312       write(21)fv,cfk,pfk
+ 4313       write(21)ssigmxx,ssigmyy,ssigmxy,ssigmzz
+ 4314       write(21)dstrnxx,dstrnyy,dstrnxy,dstrnzz,
+ 4315      .        dstrnexx,dstrneyy,dstrnexy,dstrnezz,
+ 4316      .        dstrnpxx,dstrnpyy,dstrnpxy,dstrnpzz,pwork
+ 4317       write(21)tstrnexx,tstrneyy,tstrnexy,tstrnezz,
+ 4318      .        tstrnpxx,tstrnpyy,tstrnpxy,tstrnpzz,
+ 4319      .        tstrnxx,tstrnyy,tstrnxy
+ 4320       write(21)fsigmxx,fsigmyy,fsigmxy,fsigmzz
+ 4321       write(21)fstrnxx,fstrnyy,fstrnxy,fstrnzz
+ 4322       write(21)omegaxx,omegayy,omegaxy,omegazz
+ 4323       close (21)
+ 4324       stop
+ 4325       end
+ 4326 
+ 4327 
+ 4328       subroutine chcek(cid,nstatus,niterate)
+ 4329       character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 4330      .        nvid,pnvid,cname,epcase
+ 4331       character*20 cid,nstatus
+ 4332       common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 4333       common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+ 4334      .        dtheta(nmax),ptk3(nmax),tk3(nmax)
+ 4335       error0=1.e-04
+ 4336       error=abs((theta(1)-ptheta(1))/ptheta(1))
+ 4337       do 10 i=2,nnode
+ 4338       error=dmax1(error,abs((theta(i)-ptheta(i))/ptheta(i)))
+ 4339  10   continue
+ 4340       if(error.gt.error0)nstatus='diverge'
+ 4341       if(error.le.error0)nstatus='converge'
+ 4342       niterate=niterate+1
+ 4343       return
+ 4344       end

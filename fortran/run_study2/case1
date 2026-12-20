@@ -1,0 +1,14 @@
+Study 2 solid-fluid model - regenerated input deck 2026-12-20
+0.5 60. 0.5 1.
+off 100.
+off 1000.
+weld.dat
+mixed
+theta
+thermoelastic
+bodner
+no phase
+no coupling
+plane strain
+nonconstant
+initial run

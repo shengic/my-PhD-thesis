@@ -1,0 +1,44 @@
+ 4301      common/dump/begin,end
+ 4302      open(21,file='fem2.dump',form='unformatted')
+ 4303      write(21)id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 4304     .        nvid,pnvid,cname,epcase
+ 4305      write(21)nnode,nelem,time,dtime,nbc,nbcq,nbct
+ 4306      write(21)xcod,ycod,iel
+ 4307      write(21)theta,gtheta,ptheta,dtheta,ptk3
+ 4308      write(21)bcq,itbd,ielt,valuet
+ 4309      write(21)strnph,pstrnph,dstrnph,dvf,va,vb,vf,vp,vm,tmax
+ 4310      write(21)sbc,svalue,fbc,fvalue
+ 4311      write(21)du,psu
+ 4312      write(21)fv,cfk,pfk
+ 4313      write(21)ssigmxx,ssigmyy,ssigmxy,ssigmzz
+ 4314      write(21)dstrnxx,dstrnyy,dstrnxy,dstrnzz,
+ 4315     .        dstrnexx,dstrneyy,dstrnexy,dstrnezz,
+ 4316     .        dstrnpxx,dstrnpyy,dstrnpxy,dstrnpzz,pwork
+ 4317      write(21)tstrnexx,tstrneyy,tstrnexy,tstrnezz,
+ 4318     .        tstrnpxx,tstrnpyy,tstrnpxy,tstrnpzz,
+ 4319     .        tstrnxx,tstrnyy,tstrnxy
+ 4320      write(21)fsigmxx,fsigmyy,fsigmxy,fsigmzz
+ 4321      write(21)fstrnxx,fstrnyy,fstrnxy,fstrnzz
+ 4322      write(21)omegaxx,omegayy,omegaxy,omegazz
+ 4323      close (21)
+ 4324      stop
+ 4325      end
+ 4326
+ 4327
+ 4328      subroutine chcek(cid,nstatus,niterate)
+ 4329      character*50 id,tpath,eppath,cctpath,coupath,pcase,matpath,nrun,
+ 4330     .        nvid,pnvid,cname,epcase
+ 4331      character*20 cid,nstatus
+ 4332      common/geometry/nnode,nelem,time,dtime,beta,nbc,nbcq,nbct,ierr
+ 4333      common/temperature/theta(nmax),gtheta(nmax),ptheta(nmax),
+ 4334     .        dtheta(nmax),ptk3(nmax),tk3(nmax)
+ 4335      error0=1.e-04
+ 4336      error=abs((theta(1)-ptheta(1))/ptheta(1))
+ 4337      do 10 i=2,nnode
+ 4338      error=dmax1(error,abs((theta(i)-ptheta(i))/ptheta(i)))
+ 4339 10   continue
+ 4340      if(error.gt.error0)nstatus='diverge'
+ 4341      if(error.le.error0)nstatus='converge'
+ 4342      niterate=niterate+1
+ 4343      return
+ 4344      end

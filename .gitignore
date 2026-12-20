@@ -1,0 +1,10 @@
+*.o
+*.mod
+fortran/weld
+fortran/run_study*/**/*.out
+fortran/run_study*/**/*.dump
+fort.*
+*.pdf
+__pycache__/
+run.log
+fortran/**/dbg/

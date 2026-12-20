@@ -1,0 +1,14 @@
+Study 1 solid model - regenerated input deck 2026-12-20
+0.5 120. 0.5 1.
+off 100.
+off 1000.
+weld.dat
+all solid
+theta
+thermoviscoplastic
+bodner
+no phase
+no coupling
+plane strain
+constant
+initial run
